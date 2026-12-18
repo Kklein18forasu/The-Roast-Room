@@ -20,6 +20,41 @@ const db = getDatabase(app);
 
 const HURRY_DURATION_MS = 120000;
 const HURRY_GRACE_PERIOD_MS = 15000;
+const LIVE_REACTIONS = [
+  { id: "dead", emoji: "💀", label: "I'm Dead" },
+  { id: "brutal", emoji: "🔥", label: "Absolutely Brutal" },
+  { id: "personal", emoji: "😭", label: "Personal Attack" },
+  { id: "specific", emoji: "👀", label: "Suspiciously Specific" },
+  { id: "damage", emoji: "☢️", label: "Emotional Damage" },
+  { id: "wellPlayed", emoji: "👏", label: "Well Played" },
+  { id: "audacity", emoji: "🫢", label: "You Did NOT" }
+];
+const REACTION_CAPTIONS = [
+  "React responsibly. Or don't.",
+  "Please assess the emotional damage.",
+  "The jury is still deliberating.",
+  "Your judgment is encouraged.",
+  "Tell us how you really feel.",
+  "Words failed you. Fortunately, we have emojis.",
+  "Please rate this personal attack.",
+  "How much therapy will this require?",
+  "Your silence would also be judgmental.",
+  "Go ahead. Make it worse.",
+  "Every questionable opinion counts.",
+  "Choose your emotional response wisely.",
+  "The damage is done. Now rate it.",
+  "We listen and we absolutely judge.",
+  "Express your disappointment digitally.",
+  "No need to pretend you're offended.",
+  "Please document this crime against friendship.",
+  "Consider this your official witness statement.",
+  "Let's quantify the disrespect.",
+  "The audacity deserves acknowledgment."
+];
+const REACTION_COOLDOWN_MS = 1000;
+const REACTION_EVENT_TTL_MS = 12000;
+const MAX_REACTION_EVENTS = 40;
+const MAX_VISIBLE_REACTION_BUBBLES = 6;
 const AVERY_EXPIRATION_ROASTS = [
   { id: "avery-01", text: "Turns out two minutes wasn't enough for your creative genius." },
   { id: "avery-02", text: "We gave you two extra minutes. Apparently, we should've given you a business week." },
@@ -126,6 +161,122 @@ function clampNumber(val, min, max) {
   const n = Number(val);
   if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, n));
+}
+
+function createStableId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function nextReactionCaptionId(gameState) {
+  const validIds = new Set(REACTION_CAPTIONS.map((_, index) => `caption-${index}`));
+  const history = gameState.reactionCaptionHistory ?? {};
+  const usedIds = [...new Set(
+    (Array.isArray(history.usedIds) ? history.usedIds : [])
+      .filter(id => validIds.has(id))
+  )];
+  let candidates = REACTION_CAPTIONS
+    .map((_, index) => `caption-${index}`)
+    .filter(id => !usedIds.includes(id));
+  let nextUsedIds = usedIds;
+
+  if (candidates.length === 0) {
+    candidates = [...validIds].filter(id => id !== history.lastId);
+    if (candidates.length === 0) candidates = [...validIds];
+    nextUsedIds = [];
+  }
+
+  const captionId = candidates[Math.floor(Math.random() * candidates.length)];
+  gameState.reactionCaptionHistory = {
+    usedIds: [...nextUsedIds, captionId],
+    lastId: captionId
+  };
+  return captionId;
+}
+
+function reactionCaptionText(captionId) {
+  const index = Number(String(captionId ?? "").replace("caption-", ""));
+  return Number.isInteger(index) ? REACTION_CAPTIONS[index] ?? REACTION_CAPTIONS[0] : REACTION_CAPTIONS[0];
+}
+
+function assignQuestionReactionCaptions(gameState, round) {
+  round.questionReactionCaptionIds ??= {};
+  for (const question of round.questions ?? []) {
+    if (!round.questionReactionCaptionIds[question.id]) {
+      round.questionReactionCaptionIds[question.id] = nextReactionCaptionId(gameState);
+    }
+  }
+}
+
+function assignRevealReactionCaptions(gameState, round, aboutId) {
+  round.answerReactionCaptionIds ??= {};
+  const questionIds = new Set(
+    (round.submissions ?? [])
+      .filter(submission => submission.aboutId === aboutId)
+      .map(submission => submission.questionId)
+  );
+  for (const questionId of questionIds) {
+    const key = `${aboutId}-${questionId}`;
+    if (!round.answerReactionCaptionIds[key]) {
+      round.answerReactionCaptionIds[key] = nextReactionCaptionId(gameState);
+    }
+  }
+}
+
+function currentRoundId(state = game) {
+  return state?.round?.id ?? getRoundKey(state?.round);
+}
+
+function isActiveReactionPlayer(state, playerId) {
+  const round = state?.round;
+  const playerExists = (state?.players ?? []).some(player => player.id === playerId);
+  if (!round || !playerExists) return false;
+  const activeIds = round.activePlayerIds ?? state.players.map(player => player.id);
+  return activeIds.includes(playerId) && !(round.leftPlayerIds ?? []).includes(playerId);
+}
+
+function isReactionTargetVisible(state, event, playerId) {
+  const round = state?.round;
+  const gameId = state?.gameId ?? me.room;
+  if (!round || !isActiveReactionPlayer(state, playerId) ||
+      event?.gameId !== gameId ||
+      event?.roundId !== currentRoundId(state)) return false;
+
+  if (event.targetType === "question") {
+    return state.phase === "answering" &&
+      !(round.submittedPlayerIds ?? []).includes(playerId) &&
+      (round.questions ?? []).some(question => question.id === event.questionId) &&
+      event.revealGroupId === `question-${event.questionId}`;
+  }
+
+  if (event.targetType !== "answer" || state.phase !== "reveal") return false;
+  const currentAboutId = round.revealQueue?.[round.revealIndex ?? 0];
+  if (!currentAboutId || event.revealGroupId !== currentAboutId) return false;
+  return (round.submissions ?? []).some(submission =>
+    submission.id === event.answerId &&
+    submission.aboutId === currentAboutId &&
+    submission.questionId === event.questionId
+  );
+}
+
+function reactionContextKey(state) {
+  if (!state?.round) return "";
+  const roundId = currentRoundId(state);
+  if (state.phase === "answering") {
+    if (!isActiveReactionPlayer(state, me.id) ||
+        (state.round.submittedPlayerIds ?? []).includes(me.id)) return "";
+    return `${state.gameId ?? me.room}:${roundId}:questions`;
+  }
+  if (state.phase === "reveal") {
+    if (!isActiveReactionPlayer(state, me.id)) return "";
+    const aboutId = state.round.revealQueue?.[state.round.revealIndex ?? 0] ?? "";
+    return `${state.gameId ?? me.room}:${roundId}:answers:${aboutId}`;
+  }
+  return "";
 }
 
 function getRoundKey(r) {
@@ -369,6 +520,14 @@ localStorage.setItem(ME_KEY, me.id);
 let game = null;
 let gameRef = null;
 let unsubscribe = null;
+let reactionCleanupInterval = null;
+let reactionCooldownTimer = null;
+let localReactionCooldownUntil = 0;
+let reactionEventsInitialized = false;
+let reactionEventContext = "";
+let reactionBubbleSequence = 0;
+const seenReactionEventIds = new Set();
+const reactionBubbleTimers = new WeakMap();
 
 let answeringUiRoundKey = null;
 let draftAnswersByQid = new Map();
@@ -512,12 +671,328 @@ function clearDraftAnswers() {
   draftAnswersByQid.clear();
 }
 
+function markReactionEventSeen(eventId) {
+  seenReactionEventIds.add(eventId);
+  while (seenReactionEventIds.size > 200) {
+    seenReactionEventIds.delete(seenReactionEventIds.values().next().value);
+  }
+}
+
+function clearReactionBubbles() {
+  reactionBubbleSequence = 0;
+  for (const id of ["questionReactionAnimationArea", "revealReactionAnimationArea"]) {
+    const area = $(id);
+    if (!area) continue;
+    for (const bubble of area.querySelectorAll(".reactionBubble")) {
+      clearTimeout(reactionBubbleTimers.get(bubble));
+      bubble.remove();
+    }
+  }
+}
+
+function showReactionBubble(reactionId, eventId) {
+  const reaction = LIVE_REACTIONS.find(item => item.id === reactionId);
+  const area = game?.phase === "reveal"
+    ? $("revealReactionAnimationArea")
+    : $("questionReactionAnimationArea");
+  if (!reaction || !area) return null;
+
+  while (area.children.length >= MAX_VISIBLE_REACTION_BUBBLES) {
+    const oldestBubble = area.firstElementChild;
+    if (!oldestBubble) break;
+    clearTimeout(reactionBubbleTimers.get(oldestBubble));
+    oldestBubble.remove();
+  }
+
+  const bubble = document.createElement("div");
+  bubble.className = "reactionBubble";
+  bubble.dataset.eventId = eventId;
+  const emoji = document.createElement("span");
+  emoji.className = "reactionBubbleEmoji";
+  emoji.textContent = reaction.emoji;
+  const label = document.createElement("span");
+  label.textContent = reaction.label;
+  bubble.append(emoji, label);
+
+  const bubbleSlot = reactionBubbleSequence++ % MAX_VISIBLE_REACTION_BUBBLES;
+  const offsetSlot = bubbleSlot % 3;
+  const maxBubbleWidth = Math.min(460, window.innerWidth - 64);
+  const availableOffset = Math.max(0, (area.clientWidth - maxBubbleWidth) / 2 - 8);
+  const offset = (offsetSlot - 1) * Math.min(150, availableOffset);
+  bubble.style.setProperty("--reaction-offset", `${offset}px`);
+  bubble.style.bottom = `${Math.floor(bubbleSlot / 3) * 22}px`;
+  bubble.style.animationDelay = `${offsetSlot * 80}ms`;
+  area.appendChild(bubble);
+
+  const removeBubble = () => {
+    clearTimeout(reactionBubbleTimers.get(bubble));
+    bubble.remove();
+  };
+  bubble.addEventListener("animationend", removeBubble, { once: true });
+  reactionBubbleTimers.set(bubble, setTimeout(removeBubble, 2800));
+  return bubble;
+}
+
+function updateReactionButtons() {
+  const databaseCooldownUntil = Number(game?.reactionCooldowns?.[me.id]) || 0;
+  const cooldownUntil = Math.max(localReactionCooldownUntil, databaseCooldownUntil);
+  const coolingDown = synchronizedNow() < cooldownUntil;
+  document.querySelectorAll(".reactionButton").forEach(button => {
+    button.disabled = coolingDown;
+  });
+
+  if (reactionCooldownTimer) clearTimeout(reactionCooldownTimer);
+  if (coolingDown) {
+    reactionCooldownTimer = setTimeout(() => {
+      reactionCooldownTimer = null;
+      updateReactionButtons();
+    }, Math.max(0, cooldownUntil - synchronizedNow()));
+  }
+}
+
+function createReactionControls(target) {
+  const controls = document.createElement("div");
+  controls.className = "reactionControls";
+  controls.addEventListener("pointerdown", event => event.stopPropagation());
+
+  const caption = document.createElement("p");
+  caption.className = "reactionCaption";
+  caption.textContent = reactionCaptionText(target.captionId);
+  controls.appendChild(caption);
+
+  const buttons = document.createElement("div");
+  buttons.className = "reactionButtons";
+  for (const reaction of LIVE_REACTIONS) {
+    const button = document.createElement("button");
+    button.className = "reactionButton";
+    button.type = "button";
+    button.textContent = reaction.emoji;
+    button.setAttribute("aria-label", reaction.label);
+    button.title = reaction.label;
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      void sendLiveReaction(target, reaction.id);
+    });
+    buttons.appendChild(button);
+  }
+  controls.appendChild(buttons);
+  return controls;
+}
+
+function pruneTransientReactionData(state, now) {
+  let changed = false;
+  const events = state.liveReactions && typeof state.liveReactions === "object"
+    ? state.liveReactions
+    : {};
+  const eventIds = Object.keys(events);
+  for (const eventId of eventIds) {
+    const timestamp = Number(events[eventId]?.timestamp);
+    if (!Number.isFinite(timestamp) || now - timestamp > REACTION_EVENT_TTL_MS) {
+      delete events[eventId];
+      changed = true;
+    }
+  }
+
+  const remainingIds = Object.keys(events).sort((a, b) =>
+    (Number(events[a]?.timestamp) || 0) - (Number(events[b]?.timestamp) || 0)
+  );
+  while (remainingIds.length > MAX_REACTION_EVENTS) {
+    delete events[remainingIds.shift()];
+    changed = true;
+  }
+  if (Object.keys(events).length > 0 || state.liveReactions) {
+    state.liveReactions = events;
+  }
+
+  const cooldowns = state.reactionCooldowns;
+  if (cooldowns && typeof cooldowns === "object") {
+    for (const [playerId, timestamp] of Object.entries(cooldowns)) {
+      if (!Number.isFinite(Number(timestamp)) || now - Number(timestamp) > REACTION_EVENT_TTL_MS) {
+        delete cooldowns[playerId];
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function processIncomingReactionEvents(state) {
+  const context = reactionContextKey(state);
+  const events = state?.liveReactions ?? {};
+  if (!reactionEventsInitialized || context !== reactionEventContext) {
+    for (const eventId of Object.keys(events)) markReactionEventSeen(eventId);
+    reactionEventsInitialized = true;
+    reactionEventContext = context;
+    clearReactionBubbles();
+    return;
+  }
+
+  const now = synchronizedNow();
+  for (const [eventId, event] of Object.entries(events)) {
+    if (seenReactionEventIds.has(eventId)) continue;
+    markReactionEventSeen(eventId);
+    const timestamp = Number(event?.timestamp);
+    if (!Number.isFinite(timestamp) ||
+        now - timestamp > REACTION_EVENT_TTL_MS ||
+        timestamp - now > 5000 ||
+        !LIVE_REACTIONS.some(reaction => reaction.id === event?.reactionId) ||
+        !isReactionTargetVisible(state, event, me.id)) continue;
+    showReactionBubble(event.reactionId, eventId);
+  }
+}
+
+function updateReactionStatistics(state, event, playerId, now) {
+  state.reactionStats ??= { questions: {}, answers: {} };
+  state.reactionStats.questions ??= {};
+  state.reactionStats.answers ??= {};
+  const isAnswer = event.targetType === "answer";
+  const statsKey = isAnswer
+    ? event.answerId
+    : `${event.roundId}-${event.questionId}`;
+  const bucket = isAnswer
+    ? state.reactionStats.answers
+    : state.reactionStats.questions;
+
+  let stats = bucket[statsKey];
+  if (!stats || typeof stats !== "object" || Array.isArray(stats)) {
+    stats = {
+      gameId: event.gameId,
+      roundId: event.roundId,
+      questionId: event.questionId,
+      revealGroupId: event.revealGroupId,
+      counts: Object.fromEntries(LIVE_REACTIONS.map(reaction => [reaction.id, 0])),
+      uniqueReactorsByType: {},
+      uniqueReactingPlayers: {}
+    };
+    bucket[statsKey] = stats;
+  }
+
+  if (isAnswer) {
+    const submission = (state.round?.submissions ?? [])
+      .find(answer => answer.id === event.answerId);
+    if (!submission) return;
+    stats.answerId = submission.id;
+    stats.anonymousAnswerText = submission.text;
+    stats.answerAuthorId = submission.authorId;
+    if (submission.authorId === playerId) return;
+  } else {
+    stats.questionId = event.questionId;
+  }
+
+  stats.counts ??= {};
+  stats.uniqueReactorsByType ??= {};
+  stats.uniqueReactingPlayers ??= {};
+  const reactors = stats.uniqueReactorsByType[event.reactionId] ?? {};
+  if (reactors[playerId]) return;
+
+  reactors[playerId] = true;
+  stats.uniqueReactorsByType[event.reactionId] = reactors;
+  stats.counts[event.reactionId] = (Number(stats.counts[event.reactionId]) || 0) + 1;
+  stats.uniqueReactingPlayers[playerId] = true;
+  stats.totalUniqueReactingPlayers = Object.keys(stats.uniqueReactingPlayers).length;
+  stats.lastReactionAt = now;
+}
+
+async function sendLiveReaction(target, reactionId) {
+  if (!gameRef || !game?.round ||
+      !LIVE_REACTIONS.some(reaction => reaction.id === reactionId)) return;
+
+  const now = synchronizedNow();
+  const cooldownUntil = Math.max(
+    localReactionCooldownUntil,
+    Number(game.reactionCooldowns?.[me.id]) || 0
+  );
+  if (now < cooldownUntil) {
+    updateReactionButtons();
+    return;
+  }
+
+  const eventId = createStableId();
+  const event = {
+    id: eventId,
+    gameId: game.gameId ?? me.room,
+    roundId: currentRoundId(game),
+    questionId: target.questionId,
+    revealGroupId: target.revealGroupId,
+    targetType: target.targetType,
+    reactionId,
+    timestamp: now
+  };
+  if (target.targetType === "answer") event.answerId = target.answerId;
+  if (!isReactionTargetVisible(game, event, me.id)) return;
+
+  localReactionCooldownUntil = now + REACTION_COOLDOWN_MS;
+  markReactionEventSeen(eventId);
+  const localBubble = showReactionBubble(reactionId, eventId);
+  updateReactionButtons();
+
+  try {
+    const result = await runTransaction(gameRef, state => {
+      if (!isReactionTargetVisible(state, event, me.id)) return;
+      const transactionNow = synchronizedNow();
+      if (transactionNow - now > REACTION_EVENT_TTL_MS) return;
+      const lastReactionAt = Number(state.reactionCooldowns?.[me.id]) || 0;
+      if (transactionNow - lastReactionAt < REACTION_COOLDOWN_MS) return;
+
+      pruneTransientReactionData(state, transactionNow);
+      state.reactionCooldowns ??= {};
+      state.reactionCooldowns[me.id] = transactionNow;
+      state.liveReactions ??= {};
+      const storedEvent = { ...event, timestamp: transactionNow };
+      state.liveReactions[eventId] = storedEvent;
+      const eventIds = Object.keys(state.liveReactions).sort((a, b) =>
+        (Number(state.liveReactions[a]?.timestamp) || 0) -
+        (Number(state.liveReactions[b]?.timestamp) || 0)
+      );
+      while (eventIds.length > MAX_REACTION_EVENTS) {
+        delete state.liveReactions[eventIds.shift()];
+      }
+      updateReactionStatistics(state, storedEvent, me.id, transactionNow);
+      return state;
+    });
+
+    if (!result.snapshot.val()?.liveReactions?.[eventId]) {
+      localReactionCooldownUntil = Number(result.snapshot.val()?.reactionCooldowns?.[me.id]) || 0;
+      if (localBubble) {
+        clearTimeout(reactionBubbleTimers.get(localBubble));
+        localBubble.remove();
+      }
+      updateReactionButtons();
+      return;
+    }
+  } catch (err) {
+    if (localBubble) {
+      clearTimeout(reactionBubbleTimers.get(localBubble));
+      localBubble.remove();
+    }
+    console.error("Failed to send live reaction", err);
+  }
+}
+
+async function cleanExpiredReactionData() {
+  if (!gameRef) return;
+  try {
+    await runTransaction(gameRef, state => {
+      if (!state || !pruneTransientReactionData(state, synchronizedNow())) return;
+      return state;
+    });
+  } catch (err) {
+    console.error("Failed to clean expired reaction events", err);
+  }
+}
+
 // ---------- Firebase Room ----------
 function openRoom(roomCode) {
   me.room = roomCode;
   gameRef = ref(db, `rooms/${roomCode}/game`);
 
   if (unsubscribe) unsubscribe();
+  if (reactionCleanupInterval) clearInterval(reactionCleanupInterval);
+  reactionEventsInitialized = false;
+  reactionEventContext = "";
+  seenReactionEventIds.clear();
+  clearReactionBubbles();
 
   unsubscribe = onValue(gameRef, (snapshot) => {
     const data = snapshot.val();
@@ -527,6 +1002,7 @@ function openRoom(roomCode) {
     }
 
     game = data;
+    processIncomingReactionEvents(game);
     // Set role based on persisted ID
     me.role = game.hostId === me.id ? "host" : "player";
     setTopStatus();
@@ -561,6 +1037,10 @@ function openRoom(roomCode) {
     render();
     handlePendingInvitationRoomSwitch();
   });
+
+  reactionCleanupInterval = setInterval(() => {
+    void cleanExpiredReactionData();
+  }, 10000);
 }
 
 function removeInvitationRoomParam() {
@@ -593,9 +1073,22 @@ function handlePendingInvitationRoomSwitch() {
   });
 }
 
-async function writeGame() {
+async function writeGame(resetReactionState = false) {
   if (!gameRef) return;
-  await set(gameRef, game);
+  const nextGame = game;
+  const result = await runTransaction(gameRef, current => {
+    if (!current) return nextGame;
+    const preserveReactionState = !resetReactionState &&
+      (!current.gameId || current.gameId === nextGame.gameId);
+    return {
+      ...current,
+      ...nextGame,
+      reactionStats: preserveReactionState ? current.reactionStats ?? nextGame.reactionStats : nextGame.reactionStats,
+      liveReactions: preserveReactionState ? current.liveReactions ?? nextGame.liveReactions : nextGame.liveReactions,
+      reactionCooldowns: preserveReactionState ? current.reactionCooldowns ?? nextGame.reactionCooldowns : nextGame.reactionCooldowns
+    };
+  });
+  game = result.snapshot.val();
 }
 
 async function generateAnotherInvitationRoast() {
@@ -731,6 +1224,7 @@ async function createRoomAsHost() {
   game = {
     phase: "lobby",
     hostId: me.id,
+    gameId: createStableId(),
     players: [
       {
         id: me.id,
@@ -745,10 +1239,14 @@ async function createRoomAsHost() {
     usedExpirationRoastIds: [],
     lastExpirationRoastId: null,
     invitation: nextInvitationState(),
+    reactionCaptionHistory: { usedIds: [], lastId: null },
+    reactionStats: { questions: {}, answers: {} },
+    liveReactions: {},
+    reactionCooldowns: {},
     winnerId: null
   };
 
-  await writeGame();
+  await writeGame(true);
 
   await runTransaction(gameRef, (cur) => {
     if (!cur) return cur;
@@ -805,8 +1303,9 @@ async function hostStartRound() {
     ? shuffle(players.map(p => p.id))
     : players.map(p => p.id);
 
+  game.gameId ??= createStableId();
   game.round = {
-    id: randId(),
+    id: createStableId(),
     qPerPlayer,
     questions: picked,
     submissions: [],
@@ -825,6 +1324,7 @@ async function hostStartRound() {
     hurryExpirationResults: {},
     leftPlayerIds: [],
   };
+  assignQuestionReactionCaptions(game, game.round);
 
   console.log("Round created:", game.round);
 
@@ -849,6 +1349,7 @@ async function hostBeginReveal() {
 
   game.phase = "reveal";
   game.round.revealIndex = 0;
+  assignRevealReactionCaptions(game, game.round, game.round.revealQueue?.[0]);
 
   await writeGame();
 }
@@ -881,6 +1382,7 @@ async function hostNextReveal() {
     game.phase = game.winnerId ? "gameover" : "score";
   } else {
     game.phase = "reveal";
+    assignRevealReactionCaptions(game, r, currentRevealPlayerId());
   }
 
   await writeGame();
@@ -995,6 +1497,15 @@ async function leaveRoom() {
   }
 
   clearHurryCountdownInterval();
+  if (reactionCleanupInterval) clearInterval(reactionCleanupInterval);
+  reactionCleanupInterval = null;
+  if (reactionCooldownTimer) clearTimeout(reactionCooldownTimer);
+  reactionCooldownTimer = null;
+  clearReactionBubbles();
+  reactionEventsInitialized = false;
+  reactionEventContext = "";
+  seenReactionEventIds.clear();
+  localReactionCooldownUntil = 0;
   clearDraftAnswers();
   localStorage.removeItem(ME_ROOM_KEY);
   localStorage.removeItem(ME_NAME_KEY);
@@ -1064,7 +1575,7 @@ async function submitMyAnswers() {
       return alert("Choose a valid player for every prompt.");
     }
     my.push({
-      id: randId(),
+      id: createStableId(),
       authorId: me.id,
       aboutId,
       questionId: q.id,
@@ -1441,6 +1952,23 @@ function renderReveal() {
   block.addEventListener("pointerdown", handleSelect);
 }
 
+      const reactionTarget = {
+        targetType: "answer",
+        questionId: s.questionId,
+        revealGroupId: aboutId,
+        answerId: s.id
+      };
+      if (isReactionTargetVisible(game, {
+        ...reactionTarget,
+        gameId: game.gameId ?? me.room,
+        roundId: currentRoundId(game)
+      }, me.id)) {
+        block.appendChild(createReactionControls({
+          ...reactionTarget,
+          captionId: r.answerReactionCaptionIds?.[`${aboutId}-${questionId}`]
+        }));
+      }
+
       groupDiv.appendChild(block);
 
     });
@@ -1704,6 +2232,22 @@ function renderAnswering() {
       persistDraftAnswers();
     });
 
+    const reactionTarget = {
+      targetType: "question",
+      questionId: q.id,
+      revealGroupId: `question-${q.id}`
+    };
+    if (isReactionTargetVisible(game, {
+      ...reactionTarget,
+      gameId: game.gameId ?? me.room,
+      roundId: currentRoundId(game)
+    }, me.id)) {
+      div.appendChild(createReactionControls({
+        ...reactionTarget,
+        captionId: r.questionReactionCaptionIds?.[q.id]
+      }));
+    }
+
     grid.appendChild(div);
   });
 }
@@ -1877,7 +2421,7 @@ async function submitPartialAnswers(targetId) {
     const aboutId = draft?.aboutId;
     if (!text || !aboutId || !validPlayerIds.has(aboutId)) continue;
     partial.push({
-      id: randId(),
+      id: createStableId(),
       authorId: me.id,
       aboutId,
       questionId: q.id,
@@ -2194,6 +2738,7 @@ function render() {
   $("btnNextReveal").classList.toggle("hidden", !isHost());
   $("btnBackToReveal").classList.toggle("hidden", !isHost());
   $("btnNewRound").classList.toggle("hidden", !isHost());
+  updateReactionButtons();
 }
 // ---------- Buttons ----------
 $("btnCreateRoom").addEventListener("click", createRoomAsHost);
@@ -2235,12 +2780,17 @@ $("btnBackToReveal").addEventListener("click", () => setPhase("reveal"));
 $("btnPlayAgain").addEventListener("click", async () => {
   if (!isHost() || !gameRef) return;
 
+  const nextGameId = createStableId();
   await runTransaction(gameRef, (cur) => {
     if (!cur) return cur;
 
     cur.phase = "lobby";
+    cur.gameId = nextGameId;
     cur.winnerId = null;
     cur.round = null;
+    cur.reactionStats = { questions: {}, answers: {} };
+    cur.liveReactions = {};
+    cur.reactionCooldowns = {};
 
     cur.players ??= [];
     cur.players.forEach(p => {
