@@ -53,8 +53,6 @@
           <button id="btnJoinRoom">Join Room</button>
         </div>
       </div>
-
-      <p class="hint">Tip: To simulate multiple players, open this site in multiple tabs/windows and join the same room code.</p>
     </section>
 
 
@@ -66,6 +64,31 @@
           <button class="ghost leaveBtn">Leave Game</button>
           <button class="primary hidden" id="btnStartRound">Start Round (Host)</button>
         </div>
+      </div>
+
+      <div class="panel hidden" id="invitationPanel">
+        <h3>Recruit Your Victims</h3>
+        <p class="hint">What's a roast without a few willing victims?</p>
+
+        <div class="invitationPreview">
+          <h4>🔥 You're Invited to The Roast Room!</h4>
+          <p id="invitationRoast" class="invitationRoast"></p>
+          <p><strong>Room Code:</strong> <span id="invitationRoomCode">—</span></p>
+          <p>Join here:<br /><a id="invitationUrl" class="invitationUrl" href="#" target="_blank" rel="noopener noreferrer"></a></p>
+          <p>Bring your sense of humor. You're going to need it.</p>
+        </div>
+
+        <div class="row invitationActions">
+          <button class="ghost" id="btnGenerateInvitationRoast">Generate Another Roast</button>
+          <button class="primary" id="btnSendInvitation">Send an Invite</button>
+          <button class="ghost" id="btnCopyInvitation">Copy Invitation</button>
+        </div>
+
+        <p id="invitationCopyStatus" class="hint" aria-live="polite"></p>
+        <label id="invitationManualCopyPanel" class="field hidden">
+          <span>Copy this invitation manually:</span>
+          <textarea id="invitationMessageText" readonly rows="7"></textarea>
+        </label>
       </div>
 
       <div class="panel">
@@ -111,9 +134,11 @@
           (Your name will NOT be shown to other players.)
         </p>
 
-        <div id="hurryWarning" class="panel hidden" style="border-color: #ff9f1a; background: rgba(255,154,26,0.08);">
-          <strong>The group voted to hurry things along.</strong>
-          <p class="hint" style="margin: 8px 0 0;">You have <span id="hurryRemaining">60</span> seconds to finish your answers.</p>
+        <div id="hurryWarning" class="panel hurryWarning hidden">
+          <h3>The Group Has Invoked the Avery Clause!</h3>
+          <p>The group has officially decided you're pulling an Avery. You have two minutes to get your life together.</p>
+          <div class="hurryLargeCountdown" id="hurryRemaining" data-hurry-countdown>2:00</div>
+          <p class="hint">When time runs out, your completed answers will be submitted and any unanswered questions will be discarded.</p>
         </div>
       </div>
 
@@ -133,8 +158,7 @@
       <p><strong>Submitted:</strong> <span id="submittedCount">0</span>/<span id="totalCount">0</span></p>
 
       <div class="panel hidden" id="hurryUpPanel">
-        <h3>Hurry Up</h3>
-        <p class="hint">Vote to hurry a slow player. If enough players agree, a 60-second countdown starts.</p>
+        <h3>The Avery Clause</h3>
         <div id="hurryUpList" class="revealList"></div>
       </div>
 
@@ -240,7 +264,7 @@
 
   <footer class="footer">
     <p class="hint">
-/Supabase for true online multiplayer.
+      Made with ❤️ by Kate Klein and <a href="https://www.ryanboudreaux.com" target="_blank">Ryan Boudreaux</a>. Inspired by <a href="https://www.averyclause.com" target="_blank">The Avery Clause</a>.
     </p>
   </footer>
 
@@ -250,6 +274,16 @@
       <h1 id="winnerName"></h1>
       <p class="winnerText">ROAST CHAMPION 🔥</p>
       <button id="btnShowFinalScores" class="primary" style="margin-top: 24px; position: relative; z-index: 20;">View Full Scorecard</button>
+    </div>
+  </div>
+
+  <div id="expirationOverlay" class="expirationOverlay hidden" role="dialog" aria-modal="true" aria-labelledby="expirationHeading">
+    <div class="expirationCard">
+      <h1 id="expirationHeading">Time's Up!</h1>
+      <div id="expirationCountdown" class="hurryLargeCountdown">0:00</div>
+      <p id="expirationRoast" class="expirationRoast"></p>
+      <p id="expirationConfirmation" class="hint">Your completed answers have been automatically submitted.</p>
+      <button id="btnContinueAfterExpiration" class="primary">Continue</button>
     </div>
   </div>
 

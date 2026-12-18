@@ -477,3 +477,134 @@ textarea { min-height: 90px; resize: vertical; }
   background: rgba(255, 58, 50, 1);
   box-shadow: 0 0 12px rgba(255, 58, 50, 0.5);
 }
+
+.averyVoteCard {
+  border-color: #ff9f1a;
+  background: rgba(255, 154, 26, 0.08);
+}
+
+.averyVoteCard h3 {
+  margin: 0 0 8px;
+  color: #ffb347;
+}
+
+.averyVoteActions {
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+
+.averyCountdownLine {
+  margin: 12px 0;
+  color: var(--muted);
+}
+
+.hurryWarning {
+  border-color: #ff9f1a;
+  background: rgba(255, 154, 26, 0.08);
+  max-width: 100%;
+}
+
+.hurryWarning h3 {
+  margin-top: 0;
+  color: #ffb347;
+}
+
+.hurryLargeCountdown {
+  color: #ffb347;
+  font-size: clamp(2.5rem, 10vw, 4rem);
+  font-weight: 800;
+  line-height: 1.1;
+  text-align: center;
+  text-shadow: 0 0 14px rgba(255, 122, 24, 0.45);
+  margin: 12px 0;
+}
+
+.expirationOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 18px;
+  background: rgba(10, 5, 5, 0.92);
+}
+
+.expirationCard {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(20px, 5vw, 36px);
+  border: 2px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  text-align: center;
+  box-shadow: 0 0 30px rgba(255, 122, 24, 0.2);
+}
+
+.expirationCard h1 {
+  margin: 0;
+  color: #ffb347;
+  font-size: clamp(2rem, 8vw, 3.25rem);
+}
+
+.expirationRoast {
+  margin: 22px 0;
+  color: var(--text);
+  font-size: clamp(1.15rem, 4vw, 1.6rem);
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.expirationCard .hint {
+  margin: 18px 0;
+}
+
+.invitationPreview {
+  min-width: 0;
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 122, 24, 0.06);
+}
+
+.invitationPreview h4 {
+  margin: 0 0 12px;
+  color: #ffb347;
+  font-size: 18px;
+}
+
+.invitationRoast {
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.invitationUrl {
+  display: inline-block;
+  max-width: 100%;
+  color: #ffb347;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.invitationActions {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+#invitationManualCopyPanel textarea {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .invitationActions button {
+    flex: 1 1 100%;
+  }
+}

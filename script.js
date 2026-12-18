@@ -1,3 +1,4 @@
+
 // 🔥 Firebase Setup (Realtime Database Multiplayer)
 // 🔥 Firebase Setup (Realtime Database Multiplayer)
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-app.js";
@@ -17,10 +18,77 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
 
+const HURRY_DURATION_MS = 120000;
+const HURRY_GRACE_PERIOD_MS = 15000;
+const AVERY_EXPIRATION_ROASTS = [
+  { id: "avery-01", text: "Turns out two minutes wasn't enough for your creative genius." },
+  { id: "avery-02", text: "We gave you two extra minutes. Apparently, we should've given you a business week." },
+  { id: "avery-03", text: "We'd say nice try, but we're still waiting on the try." },
+  { id: "avery-04", text: "Even the countdown got tired of waiting." },
+  { id: "avery-05", text: "It's a party game, not a doctoral thesis." },
+  { id: "avery-06", text: "Unfortunately, patience is not an unlimited resource." },
+  { id: "avery-07", text: "We aged significantly waiting for you." },
+  { id: "avery-08", text: "All that extra time and this is what we get?" },
+  { id: "avery-09", text: "We've decided to move on with our lives." },
+  { id: "avery-10", text: "Somewhere, a sloth is embarrassed for you." },
+  { id: "avery-11", text: "We would've given you more time, but some of us have plans tomorrow." },
+  { id: "avery-12", text: "Speed clearly isn't one of your strengths." },
+  { id: "avery-13", text: "Congratulations on losing a race against a clock." },
+  { id: "avery-14", text: "We admire your commitment to wasting everyone's time." },
+  { id: "avery-15", text: "You had two minutes and somehow made it everyone's problem." },
+  { id: "avery-16", text: "Were you typing your answers or carving them into stone?" },
+  { id: "avery-17", text: "We've seen faster service at the DMV." },
+  { id: "avery-18", text: "Breaking news: Local player discovers consequences." },
+  { id: "avery-19", text: "At this rate, we'll finish the game by Christmas." },
+  { id: "avery-20", text: "The clock had one job. So did you." },
+  { id: "avery-21", text: "Even Internet Explorer would've finished by now." },
+  { id: "avery-22", text: "We didn't realize you were being paid by the hour." },
+  { id: "avery-23", text: "Did you have to get your answers notarized?" },
+  { id: "avery-24", text: "Your time management skills are now officially part of the roast." },
+  { id: "avery-25", text: "We asked for answers, not a five-year strategic plan." },
+  { id: "avery-26", text: "Apparently, you were waiting for divine inspiration." },
+  { id: "avery-27", text: "The suspense was significantly better than the results." },
+  { id: "avery-28", text: "We considered filing a missing persons report." },
+  { id: "avery-29", text: "Your dedication to procrastination is truly inspiring." },
+  { id: "avery-30", text: "If taking forever was a competitive sport, you'd finally win something." }
+];
+const INVITATION_ROASTS = [
+  { id: "invitation-01", text: "You've been personally selected for emotional damage. Join my Roast Room." },
+  { id: "invitation-02", text: "Your presence is requested. Your dignity is optional." },
+  { id: "invitation-03", text: "Come join my Roast Room. We've been talking about you anyway." },
+  { id: "invitation-04", text: "You've been invited to a judgmental gathering disguised as a party game." },
+  { id: "invitation-05", text: "Bring your sense of humor. Leave your feelings at the door." },
+  { id: "invitation-06", text: "Come get roasted by the people who allegedly love you." },
+  { id: "invitation-07", text: "Consider this your formal invitation to be publicly humbled." },
+  { id: "invitation-08", text: "You've been summoned. Your reputation is no longer guaranteed." },
+  { id: "invitation-09", text: "Come join us. We need more material." },
+  { id: "invitation-10", text: "Your ego has had it too easy lately." },
+  { id: "invitation-11", text: "We're holding a family-friendly character assassination. You're invited." },
+  { id: "invitation-12", text: "Come make questionable statements about people you love." },
+  { id: "invitation-13", text: "Free admission. Emotional damage sold separately." },
+  { id: "invitation-14", text: "Congratulations! You've been nominated for verbal abuse with love." },
+  { id: "invitation-15", text: "Let's find out who's funny and who's just loud." },
+  { id: "invitation-16", text: "Come join the Roast Room. What could possibly go wrong?" },
+  { id: "invitation-17", text: "You've been invited to a safe space for unsafe opinions." },
+  { id: "invitation-18", text: "Friendship is temporary. A good roast is forever." },
+  { id: "invitation-19", text: "Come join us before we start making assumptions about you." },
+  { id: "invitation-20", text: "No talent required. Clearly, that's why you're invited." }
+];
+
+let serverTimeOffset = 0;
+onValue(ref(db, ".info/serverTimeOffset"), snapshot => {
+  const offset = Number(snapshot.val());
+  if (Number.isFinite(offset)) {
+    serverTimeOffset = offset;
+    if (game) render();
+  }
+});
+
 
 // ---------- Utilities ----------
 const $ = (id) => document.getElementById(id);
 const randId = () => Math.random().toString(36).slice(2, 9).toUpperCase();
+const synchronizedNow = () => Date.now() + serverTimeOffset;
 
 function safeShow(id) {
   const el = $(id);
@@ -66,7 +134,112 @@ function getRoundKey(r) {
   const ids = (r.questions ?? []).map(q => q.id).join("|");
   const qpp = r.qPerPlayer ?? 0;
 
-  return `${qpp}:${ids}`;
+  return `${r.id ?? "legacy"}:${qpp}:${ids}`;
+}
+
+function getInvitationRoomFromUrl() {
+  return new URL(window.location.href).searchParams.get("room")?.trim().toUpperCase() ?? "";
+}
+
+function buildInvitationUrl(roomCode) {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set("room", roomCode);
+  return url.toString();
+}
+
+function getInvitationMessage(roomCode = me.room) {
+  const selected = INVITATION_ROASTS.find(
+    roast => roast.id === game?.invitation?.selectedRoastId
+  );
+  if (!selected || !roomCode) return "";
+
+  const url = buildInvitationUrl(roomCode);
+  return `🔥 You're Invited to The Roast Room!\n\n${selected.text}\n\nRoom Code: ${roomCode}\n\nJoin here:\n${url}\n\nBring your sense of humor. You're going to need it.`;
+}
+
+function activeRoundPlayerIds(round = game?.round) {
+  const activeIds = round?.activePlayerIds ?? game?.players?.map(player => player.id) ?? [];
+  const leftIds = new Set(round?.leftPlayerIds ?? []);
+  const playerIds = new Set((game?.players ?? []).map(player => player.id));
+  return activeIds.filter(id => playerIds.has(id) && !leftIds.has(id));
+}
+
+function eligibleHurryVoters(targetId, round = game?.round) {
+  const submittedIds = new Set(round?.submittedPlayerIds ?? []);
+  return activeRoundPlayerIds(round)
+    .filter(id => id !== targetId && submittedIds.has(id));
+}
+
+function hurryTargetId(round = game?.round) {
+  if (!round || game?.phase !== "answering") return null;
+  const submittedIds = new Set(round.submittedPlayerIds ?? []);
+  const unansweredIds = activeRoundPlayerIds(round).filter(id => !submittedIds.has(id));
+  return unansweredIds.length === 1 ? unansweredIds[0] : null;
+}
+
+function formatHurryCountdown(deadline) {
+  const seconds = Math.max(0, Math.ceil((deadline - synchronizedNow()) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function updateAnswerEditingState() {
+  const deadline = game?.round?.hurryDeadlines?.[me.id];
+  const expired = game?.phase === "answering" &&
+    !!deadline &&
+    synchronizedNow() >= deadline &&
+    !game.round.submittedPlayerIds?.includes(me.id);
+
+  document.querySelectorAll("#questionGrid select, #questionGrid textarea")
+    .forEach(input => { input.disabled = expired; });
+  $("btnSubmitAnswers").disabled = expired;
+}
+
+function selectExpirationRoast(cur) {
+  const roastIds = new Set(AVERY_EXPIRATION_ROASTS.map(roast => roast.id));
+  const usedIds = [...new Set(
+    (Array.isArray(cur.usedExpirationRoastIds) ? cur.usedExpirationRoastIds : [])
+      .filter(id => roastIds.has(id))
+  )];
+  let candidates = AVERY_EXPIRATION_ROASTS.filter(roast => !usedIds.includes(roast.id));
+  let nextUsedIds = usedIds;
+
+  if (candidates.length === 0) {
+    candidates = AVERY_EXPIRATION_ROASTS.filter(
+      roast => roast.id !== cur.lastExpirationRoastId
+    );
+    if (candidates.length === 0) candidates = AVERY_EXPIRATION_ROASTS;
+    nextUsedIds = [];
+  }
+
+  const roast = candidates[Math.floor(Math.random() * candidates.length)];
+  cur.usedExpirationRoastIds = [...nextUsedIds, roast.id];
+  cur.lastExpirationRoastId = roast.id;
+  return roast;
+}
+
+function nextInvitationState(invitation = {}) {
+  const validIds = new Set(INVITATION_ROASTS.map(roast => roast.id));
+  const usedRoastIds = [...new Set(
+    (Array.isArray(invitation.usedRoastIds) ? invitation.usedRoastIds : [])
+      .filter(id => validIds.has(id))
+  )];
+  let candidates = INVITATION_ROASTS.filter(roast => !usedRoastIds.includes(roast.id));
+  let nextUsedRoastIds = usedRoastIds;
+
+  if (candidates.length === 0) {
+    candidates = INVITATION_ROASTS.filter(roast => roast.id !== invitation.lastRoastId);
+    if (candidates.length === 0) candidates = INVITATION_ROASTS;
+    nextUsedRoastIds = [];
+  }
+
+  const roast = candidates[Math.floor(Math.random() * candidates.length)];
+  return {
+    selectedRoastId: roast.id,
+    usedRoastIds: [...nextUsedRoastIds, roast.id],
+    lastRoastId: roast.id
+  };
 }
 
 // ---------- Question Bank ----------
@@ -199,7 +372,13 @@ let unsubscribe = null;
 
 let answeringUiRoundKey = null;
 let draftAnswersByQid = new Map();
+let draftStorageKey = null;
 let showFinalScorecard = false;
+let dismissedExpirationResultKey = null;
+let pendingInvitationRoom = null;
+let invitationSwitchHandled = false;
+let invitationInitializationPending = false;
+let invitationCopyResetTimer = null;
 
 // Global variables for reveal selections
 let favPickId = null;
@@ -247,6 +426,30 @@ function isHost() {
   return !!game && me.role === "host" && game.hostId === me.id;
 }
 
+async function ensureHostInvitationState() {
+  const selectedRoastExists = INVITATION_ROASTS.some(
+    roast => roast.id === game?.invitation?.selectedRoastId
+  );
+  if (!gameRef || !isHost() || game.phase !== "lobby" ||
+      selectedRoastExists || invitationInitializationPending) return;
+
+  invitationInitializationPending = true;
+  try {
+    await runTransaction(gameRef, cur => {
+      if (!cur || cur.hostId !== me.id || cur.phase !== "lobby") return cur;
+      if (INVITATION_ROASTS.some(roast => roast.id === cur.invitation?.selectedRoastId)) {
+        return cur;
+      }
+      cur.invitation = nextInvitationState(cur.invitation ?? {});
+      return cur;
+    });
+  } catch (err) {
+    console.error("Failed to initialize the room invitation", err);
+  } finally {
+    invitationInitializationPending = false;
+  }
+}
+
 function currentRevealPlayerId() {
   const r = game?.round;
   if (!r) return null;
@@ -272,6 +475,41 @@ function pickQuestions(qPerPlayer) {
   ];
 
   return picked;
+}
+
+function getDraftStorageKey(round = game?.round) {
+  if (!round || !me.room) return null;
+  return `roast-room-draft:${me.room}:${round.id ?? getRoundKey(round)}:${me.id}`;
+}
+
+function persistDraftAnswers() {
+  if (!draftStorageKey) return;
+  localStorage.setItem(draftStorageKey, JSON.stringify([...draftAnswersByQid.entries()]));
+}
+
+function loadDraftAnswers(round) {
+  const key = getDraftStorageKey(round);
+  draftStorageKey = key;
+  draftAnswersByQid = new Map();
+  if (!key) return;
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(saved)) return;
+    draftAnswersByQid = new Map(saved.filter(
+      entry => Array.isArray(entry) && typeof entry[0] === "string"
+    ));
+  } catch (err) {
+    console.warn("Could not restore saved answer drafts", err);
+    draftAnswersByQid = new Map();
+  }
+}
+updateAnswerEditingState();
+
+function clearDraftAnswers() {
+  if (draftStorageKey) localStorage.removeItem(draftStorageKey);
+  draftStorageKey = null;
+  draftAnswersByQid.clear();
 }
 
 // ---------- Firebase Room ----------
@@ -321,12 +559,149 @@ function openRoom(roomCode) {
 
     // 🔥 THEN render
     render();
+    handlePendingInvitationRoomSwitch();
+  });
+}
+
+function removeInvitationRoomParam() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("room");
+  window.history.replaceState(window.history.state, "", url);
+}
+
+function handlePendingInvitationRoomSwitch() {
+  if (!pendingInvitationRoom || invitationSwitchHandled || !game) return;
+  invitationSwitchHandled = true;
+
+  const inviteRoom = pendingInvitationRoom;
+  pendingInvitationRoom = null;
+  if (inviteRoom === me.room) return;
+
+  const confirmed = window.confirm(
+    `You're currently in room ${me.room}. Leave it and continue with room ${inviteRoom}?`
+  );
+  if (!confirmed) {
+    removeInvitationRoomParam();
+    return;
+  }
+
+  void leaveRoom().then(left => {
+    if (!left) return;
+    $("roomInput").value = inviteRoom;
+    removeInvitationRoomParam();
+    showScreen("room");
   });
 }
 
 async function writeGame() {
   if (!gameRef) return;
   await set(gameRef, game);
+}
+
+async function generateAnotherInvitationRoast() {
+  if (!isHost() || game?.phase !== "lobby" || !gameRef) return;
+
+  try {
+    const result = await runTransaction(gameRef, cur => {
+      if (!cur || cur.hostId !== me.id || cur.phase !== "lobby") return cur;
+      cur.invitation = nextInvitationState(cur.invitation ?? {});
+      return cur;
+    });
+    const updatedGame = result.snapshot.val();
+    if (updatedGame?.hostId === me.id && updatedGame.phase === "lobby") {
+      game = updatedGame;
+      render();
+    }
+  } catch (err) {
+    console.error("Failed to generate another invitation roast", err);
+    alert("Could not update the invitation. Please try again.");
+  }
+}
+
+function copyWithExecCommand(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } finally {
+    textarea.remove();
+  }
+  return copied;
+}
+
+async function copyInvitationText(text) {
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (err) {
+      console.warn("Clipboard API could not copy the invitation; trying fallback", err);
+    }
+  }
+
+  if (!copied) {
+    try {
+      copied = copyWithExecCommand(text);
+    } catch (err) {
+      console.warn("Clipboard fallback could not copy the invitation", err);
+    }
+  }
+
+  const manualPanel = $("invitationManualCopyPanel");
+  const manualText = $("invitationMessageText");
+  if (copied) {
+    manualPanel.classList.add("hidden");
+    $("invitationCopyStatus").textContent = "";
+    const button = $("btnCopyInvitation");
+    button.textContent = "✓ Invitation Copied!";
+    if (invitationCopyResetTimer) clearTimeout(invitationCopyResetTimer);
+    invitationCopyResetTimer = setTimeout(() => {
+      button.textContent = "Copy Invitation";
+      invitationCopyResetTimer = null;
+    }, 2000);
+    return true;
+  }
+
+  manualText.value = text;
+  manualPanel.classList.remove("hidden");
+  $("invitationCopyStatus").textContent =
+    "Automatic copying failed. Select the invitation below and copy it manually.";
+  manualText.focus();
+  manualText.select();
+  return false;
+}
+
+async function sendInvitation() {
+  const message = getInvitationMessage();
+  if (!message) {
+    alert("The invitation is not ready yet. Please try again.");
+    return;
+  }
+
+  if (typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        title: "You're Invited to The Roast Room!",
+        text: message
+      });
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      console.error("Native invitation sharing failed; trying clipboard", err);
+    }
+  }
+
+  await copyInvitationText(message);
 }
 
 // ---------- Host Actions ----------
@@ -367,6 +742,9 @@ async function createRoomAsHost() {
     round: null,
     scores: { [me.id]: 0 },
     usedQuestionIds: [],
+    usedExpirationRoastIds: [],
+    lastExpirationRoastId: null,
+    invitation: nextInvitationState(),
     winnerId: null
   };
 
@@ -428,6 +806,7 @@ async function hostStartRound() {
     : players.map(p => p.id);
 
   game.round = {
+    id: randId(),
     qPerPlayer,
     questions: picked,
     submissions: [],
@@ -440,9 +819,11 @@ async function hostStartRound() {
     winningAnswerId: null,
     favoriteAnswerId: null,
     creativeAnswerId: null,
-    // Hurry Up feature: initialize with safe defaults
+    // Avery Clause round state
     hurryVotes: {},
     hurryDeadlines: {},
+    hurryExpirationResults: {},
+    leftPlayerIds: [],
   };
 
   console.log("Round created:", game.round);
@@ -457,8 +838,10 @@ async function hostBeginReveal() {
   if (!isHost()) return;
   if (!game?.round) return;
 
-  const total = game.players.length;
-  const submitted = game.round.submittedPlayerIds?.length ?? 0;
+  const activeIds = activeRoundPlayerIds(game.round);
+  const submittedIds = new Set(game.round.submittedPlayerIds ?? []);
+  const submitted = activeIds.filter(id => submittedIds.has(id)).length;
+  const total = activeIds.length;
 
   if (submitted < total) {
     return alert(`Not everyone has submitted yet (${submitted}/${total}).`);
@@ -516,6 +899,10 @@ async function joinRoomAsPlayer() {
 
   if (!room) return alert("Enter a room code");
   if (!name) return alert("Enter your name");
+  const currentRoom = localStorage.getItem(ME_ROOM_KEY);
+  if (currentRoom && currentRoom.toUpperCase() !== room) {
+    return alert(`Leave room ${currentRoom} before joining another room.`);
+  }
 
   me.role = "player";
   me.name = name;
@@ -562,12 +949,55 @@ async function joinRoomAsPlayer() {
     return cur;
   });
 
+  removeInvitationRoomParam();
   setTopStatus();
   showScreen("lobby");
 }
 
-function leaveRoom() {
-  // (Optional) you could also remove from players via transaction.
+async function leaveRoom() {
+  if (gameRef && game?.phase === "answering" && game.round) {
+    const roundId = game.round.id ?? getRoundKey(game.round);
+    try {
+      await runTransaction(gameRef, cur => {
+        if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
+        cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
+        cur.round.leftPlayerIds ??= [];
+        if (!cur.round.leftPlayerIds.includes(me.id)) cur.round.leftPlayerIds.push(me.id);
+        cur.round.activePlayerIds = cur.round.activePlayerIds.filter(id => id !== me.id);
+
+        cur.round.hurryVotes ??= {};
+        cur.round.hurryDeadlines ??= {};
+        delete cur.round.hurryDeadlines[me.id];
+
+        const activeIds = cur.round.activePlayerIds.filter(id =>
+          (cur.players ?? []).some(player => player.id === id) &&
+          !cur.round.leftPlayerIds.includes(id)
+        );
+        const submittedIds = new Set(cur.round.submittedPlayerIds ?? []);
+        const unansweredIds = activeIds.filter(id => !submittedIds.has(id));
+        if (unansweredIds.length === 1 && !cur.round.hurryDeadlines[unansweredIds[0]]) {
+          const targetId = unansweredIds[0];
+          const eligibleIds = activeIds.filter(id => id !== targetId && submittedIds.has(id));
+          const votes = cur.round.hurryVotes[targetId] ?? {};
+          const count = Object.keys(votes)
+            .filter(id => eligibleIds.includes(id) && votes[id]).length;
+          if (count >= Math.floor(eligibleIds.length / 2) + 1) {
+            cur.round.hurryDeadlines[targetId] = synchronizedNow() + HURRY_DURATION_MS;
+          }
+        }
+        return cur;
+      });
+    } catch (err) {
+      console.error("Failed to record player leaving the round", err);
+      alert("Could not update the room before leaving. Please try again.");
+      return false;
+    }
+  }
+
+  clearHurryCountdownInterval();
+  clearDraftAnswers();
+  localStorage.removeItem(ME_ROOM_KEY);
+  localStorage.removeItem(ME_NAME_KEY);
   if (unsubscribe) unsubscribe();
   unsubscribe = null;
 
@@ -579,6 +1009,7 @@ function leaveRoom() {
 
   setTopStatus();
   showScreen("room");
+  return true;
 }
 
 // Ensure a player entry exists (or is updated) for this persistent id
@@ -610,57 +1041,75 @@ async function ensurePlayerPresence(room) {
 async function submitMyAnswers() {
   if (!game?.round) return;
 
- const my = [];
-
-for (const q of (game.round.questions ?? [])) {
-  const draft = draftAnswersByQid.get(q.id);
-  const aboutId = draft?.aboutId;
-  const text = draft?.text?.trim();
-
-  if (!aboutId || !text) {
-    return alert("Please fill every prompt before submitting.");
+  const activeDeadline = game.round.hurryDeadlines?.[me.id];
+  if (activeDeadline && synchronizedNow() >= activeDeadline) {
+    try {
+      await submitPartialAnswers(me.id);
+    } catch (err) {
+      console.error("Failed to auto-submit expired Avery Clause", err);
+      alert("Your answers could not be submitted yet. Please stay connected and try again.");
+    }
+    return;
   }
 
-  my.push({
-    id: randId(),
-    authorId: me.id,
-    aboutId,
-    questionId: q.id,
-    text
-  });
-}
-
-
-  // transaction: append submissions safely
- await runTransaction(gameRef, (cur) => {
-  if (!cur?.round) return cur;
-
-  // 🔒 Guard: only allow submit during answering phase
-  if (cur.phase !== "answering") return cur;
-
-  cur.round.submissions ??= [];
-  cur.round.submittedPlayerIds ??= [];
-  cur.round.hurryVotes ??= {};
-  cur.round.hurryDeadlines ??= {};
-
-  // prevent double submit
-  if (cur.round.submittedPlayerIds.includes(me.id)) return cur;
-
-  cur.round.submissions.push(...my);
-  cur.round.submittedPlayerIds.push(me.id);
-
-  // cancel any active hurry-up for the target who just submitted
-  if (cur.round.hurryVotes[me.id]) {
-    delete cur.round.hurryVotes[me.id];
-  }
-  if (cur.round.hurryDeadlines[me.id]) {
-    delete cur.round.hurryDeadlines[me.id];
+  const my = [];
+  for (const q of (game.round.questions ?? [])) {
+    const draft = draftAnswersByQid.get(q.id);
+    const aboutId = draft?.aboutId;
+    const text = draft?.text?.trim();
+    if (!aboutId || !text) {
+      return alert("Please fill every prompt before submitting.");
+    }
+    if (!(game.players ?? []).some(player => player.id === aboutId)) {
+      return alert("Choose a valid player for every prompt.");
+    }
+    my.push({
+      id: randId(),
+      authorId: me.id,
+      aboutId,
+      questionId: q.id,
+      text
+    });
   }
 
-  // ❌ DO NOT change cur.phase here
+  const roundId = game.round.id ?? getRoundKey(game.round);
+  try {
+    const result = await runTransaction(gameRef, cur => {
+      if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
+      if (cur.phase !== "answering") return cur;
 
-  return cur;
-});
+      cur.round.submissions ??= [];
+      cur.round.submittedPlayerIds ??= [];
+      if (cur.round.submittedPlayerIds.includes(me.id)) return cur;
+      cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
+      cur.round.leftPlayerIds ??= [];
+      if (!cur.round.activePlayerIds.includes(me.id) ||
+          cur.round.leftPlayerIds.includes(me.id)) return cur;
+
+      const deadline = cur.round.hurryDeadlines?.[me.id];
+      if (deadline && synchronizedNow() >= deadline) return cur;
+
+      cur.round.submissions.push(...my);
+      cur.round.submittedPlayerIds.push(me.id);
+      delete cur.round.hurryVotes?.[me.id];
+      delete cur.round.hurryDeadlines?.[me.id];
+      return cur;
+    });
+
+    if (result.snapshot.val()?.round?.submittedPlayerIds?.includes(me.id)) {
+      clearDraftAnswers();
+      return;
+    }
+    const latestRound = result.snapshot.val()?.round;
+    const deadline = latestRound?.hurryDeadlines?.[me.id];
+    if (latestRound && (latestRound.id ?? getRoundKey(latestRound)) === roundId &&
+        deadline && synchronizedNow() >= deadline) {
+      await submitPartialAnswers(me.id);
+    }
+  } catch (err) {
+    console.error("Failed to submit answers", err);
+    alert("Your answers could not be submitted. Please try again.");
+  }
 }
 
 // ---------- Owner Selection Logic ----------
@@ -1134,6 +1583,32 @@ function renderLobby() {
     });
 }
 
+function renderInvitationPanel() {
+  const panel = $("invitationPanel");
+  if (!panel) return;
+
+  const visible = game?.phase === "lobby" && isHost();
+  panel.classList.toggle("hidden", !visible);
+  if (!visible) return;
+
+  void ensureHostInvitationState();
+  const selected = INVITATION_ROASTS.find(
+    roast => roast.id === game?.invitation?.selectedRoastId
+  );
+  const invitationUrl = me.room ? buildInvitationUrl(me.room) : "";
+
+  $("invitationRoomCode").textContent = me.room || "—";
+  $("invitationRoast").textContent = selected?.text ?? "Preparing your invitation roast…";
+  const link = $("invitationUrl");
+  link.href = invitationUrl || "#";
+  link.textContent = invitationUrl || "Preparing invitation link…";
+  const invitationMessage = getInvitationMessage();
+  const messageText = $("invitationMessageText");
+  if (messageText.value !== invitationMessage) {
+    messageText.value = invitationMessage;
+  }
+}
+
 function renderAnswering() {
   if (!game?.round) return;
   if (game.phase !== "answering") return;
@@ -1143,20 +1618,25 @@ function renderAnswering() {
 
   const roundKey = getRoundKey(r);
 
-  const isBeingHurried = game.round.hurryDeadlines?.[me.id];
+  const isBeingHurried = !r.submittedPlayerIds?.includes(me.id) &&
+    !!r.hurryDeadlines?.[me.id];
   const hurryLabel = $("hurryWarning");
   if (hurryLabel) {
     hurryLabel.classList.toggle("hidden", !isBeingHurried);
+    if (isBeingHurried) {
+      $("hurryRemaining").textContent = formatHurryCountdown(r.hurryDeadlines[me.id]);
+    }
   }
 
-  // 🔥 If we already built this round's UI, do not rebuild it, but still update the hurry warning.
   if (answeringUiRoundKey === roundKey) {
     return;
   }
 
-  // New round detected — build UI once
+  if (draftStorageKey && draftStorageKey !== getDraftStorageKey(r)) {
+    localStorage.removeItem(draftStorageKey);
+  }
   answeringUiRoundKey = roundKey;
-  draftAnswersByQid.clear();
+  loadDraftAnswers(r);
 
   grid.innerHTML = "";
 
@@ -1190,23 +1670,38 @@ function renderAnswering() {
 
     const select = div.querySelector("select");
     const textarea = div.querySelector("textarea");
-    
-// 🔥 Initialize draft immediately with default dropdown value
-draftAnswersByQid.set(q.id, {
-  aboutId: select.value,
-  text: ""
-});
-    // Save draft locally when user interacts
+    const savedDraft = draftAnswersByQid.get(q.id);
+    const selectedAboutId = (game.players ?? []).some(player => player.id === savedDraft?.aboutId)
+      ? savedDraft.aboutId
+      : select.value;
+    select.value = selectedAboutId;
+    textarea.value = typeof savedDraft?.text === "string" ? savedDraft.text : "";
+    draftAnswersByQid.set(q.id, { aboutId: select.value, text: textarea.value });
+
     select.addEventListener("change", () => {
       const cur = draftAnswersByQid.get(q.id) ?? { aboutId: "", text: "" };
+      const deadline = game?.round?.hurryDeadlines?.[me.id];
+      if (deadline && synchronizedNow() >= deadline) {
+        select.value = cur.aboutId;
+        updateAnswerEditingState();
+        return;
+      }
       cur.aboutId = select.value;
       draftAnswersByQid.set(q.id, cur);
+      persistDraftAnswers();
     });
 
     textarea.addEventListener("input", () => {
       const cur = draftAnswersByQid.get(q.id) ?? { aboutId: "", text: "" };
+      const deadline = game?.round?.hurryDeadlines?.[me.id];
+      if (deadline && synchronizedNow() >= deadline) {
+        textarea.value = cur.text;
+        updateAnswerEditingState();
+        return;
+      }
       cur.text = textarea.value;
       draftAnswersByQid.set(q.id, cur);
+      persistDraftAnswers();
     });
 
     grid.appendChild(div);
@@ -1214,12 +1709,13 @@ draftAnswersByQid.set(q.id, {
 }
 
 
-const hurryTimeouts = new Map();
 let hurryCountdownInterval = null;
+let hurryCountdownKey = null;
+const pendingHurryFinalizations = new Set();
 
-function requiredHurryVotes() {
-  const activeIds = game?.round?.activePlayerIds ?? [];
-  return Math.ceil(activeIds.length / 2);
+function requiredHurryVotes(targetId) {
+  const eligibleVoters = eligibleHurryVoters(targetId);
+  return Math.floor(eligibleVoters.length / 2) + 1;
 }
 
 function hasSubmitted() {
@@ -1231,79 +1727,155 @@ function clearHurryCountdownInterval() {
     clearInterval(hurryCountdownInterval);
     hurryCountdownInterval = null;
   }
+  hurryCountdownKey = null;
 }
 
 function watchHurryCountdown() {
-  clearHurryCountdownInterval();
-  if (!game?.phase || game.phase !== "answering" || !game?.round) return;
+  if (game?.phase !== "answering" || !game?.round) {
+    clearHurryCountdownInterval();
+    return;
+  }
 
-  const deadline = game.round.hurryDeadlines?.[me.id];
-  if (!deadline) return;
+  const targetId = activeRoundPlayerIds().find(id =>
+    !game.round.submittedPlayerIds?.includes(id) && game.round.hurryDeadlines?.[id]
+  );
+  const deadline = targetId ? game.round.hurryDeadlines[targetId] : null;
+  if (!deadline) {
+    clearHurryCountdownInterval();
+    return;
+  }
 
+  const roundId = game.round.id ?? getRoundKey(game.round);
+  const timerKey = `${roundId}:${targetId}:${deadline}`;
   const update = () => {
-    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    const label = $("hurryRemaining");
-    if (label) label.textContent = String(remaining);
-    if (remaining <= 0) {
+    if (!game?.round || (game.round.id ?? getRoundKey(game.round)) !== roundId) {
       clearHurryCountdownInterval();
-      render();
+      return;
+    }
+
+    document.querySelectorAll("[data-hurry-countdown]").forEach(label => {
+      label.textContent = formatHurryCountdown(deadline);
+    });
+    const graceStarted = synchronizedNow() >= deadline;
+    document.querySelectorAll("[data-hurry-grace]").forEach(grace => {
+      grace.classList.toggle(
+        "hidden",
+        !graceStarted || synchronizedNow() >= deadline + HURRY_GRACE_PERIOD_MS
+      );
+      const label = grace.querySelector("[data-hurry-grace-countdown]");
+      if (label) {
+        label.textContent = formatHurryCountdown(deadline + HURRY_GRACE_PERIOD_MS);
+      }
+    });
+    updateAnswerEditingState();
+
+    if (synchronizedNow() >= deadline && me.id === targetId) {
+      const finalizationKey = `${roundId}:${targetId}`;
+      if (!pendingHurryFinalizations.has(finalizationKey)) {
+        pendingHurryFinalizations.add(finalizationKey);
+        submitPartialAnswers(targetId)
+          .catch(err => console.error("Failed to auto-submit expired Avery Clause", err))
+          .finally(() => pendingHurryFinalizations.delete(finalizationKey));
+      }
+    } else if (
+      isHost() &&
+      synchronizedNow() >= deadline + HURRY_GRACE_PERIOD_MS
+    ) {
+      const finalizationKey = `${roundId}:${targetId}`;
+      if (!pendingHurryFinalizations.has(finalizationKey)) {
+        pendingHurryFinalizations.add(finalizationKey);
+        finalizeExpiredHurryAsHost(targetId, roundId)
+          .catch(err => console.error("Failed to finalize disconnected Avery Clause player", err))
+          .finally(() => pendingHurryFinalizations.delete(finalizationKey));
+      }
     }
   };
 
+  if (hurryCountdownKey === timerKey && hurryCountdownInterval) {
+    update();
+    return;
+  }
+  clearHurryCountdownInterval();
+  hurryCountdownKey = timerKey;
   update();
   hurryCountdownInterval = setInterval(update, 1000);
 }
 
 function getHurryVoteCount(targetId) {
-  return Object.keys(game?.round?.hurryVotes?.[targetId] ?? {}).length;
+  const eligibleIds = new Set(eligibleHurryVoters(targetId));
+  const votes = game?.round?.hurryVotes?.[targetId] ?? {};
+  return Object.keys(votes).filter(id => eligibleIds.has(id) && votes[id]).length;
+}
+
+function hasVotedHurryThisRound(playerId) {
+  const allVotes = Object.values(game?.round?.hurryVotes ?? {});
+  return allVotes.some(votes =>
+    votes && typeof votes === "object" && !!votes[playerId]
+  );
 }
 
 function voteHurry(targetId) {
   if (!game?.round) return;
-  if (!hasSubmitted()) return;
-  if (game.round.submittedPlayerIds?.includes(targetId)) return;
-  if (targetId === me.id) return;
+  const roundId = game.round.id ?? getRoundKey(game.round);
 
-  runTransaction(gameRef, (cur) => {
-    if (!cur?.round) return cur;
+  runTransaction(gameRef, cur => {
+    if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
     if (cur.phase !== "answering") return cur;
-    cur.round.hurryVotes ??= {};
-    cur.round.hurryDeadlines ??= {};
+
     cur.round.submittedPlayerIds ??= [];
+    cur.round.leftPlayerIds ??= [];
+    cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
+    const players = new Set((cur.players ?? []).map(player => player.id));
+    const leftIds = new Set(cur.round.leftPlayerIds);
+    const activeIds = cur.round.activePlayerIds.filter(id => players.has(id) && !leftIds.has(id));
+    const submittedIds = new Set(cur.round.submittedPlayerIds);
+    const unansweredIds = activeIds.filter(id => !submittedIds.has(id));
+    if (unansweredIds.length !== 1 || unansweredIds[0] !== targetId) return cur;
+    if (targetId === me.id || !submittedIds.has(me.id)) return cur;
+    if (!activeIds.includes(me.id) || cur.round.hurryDeadlines?.[targetId]) return cur;
 
-    if (cur.round.submittedPlayerIds.includes(targetId)) return cur;
+    const eligibleIds = activeIds.filter(id => id !== targetId && submittedIds.has(id));
+    if (!eligibleIds.includes(me.id)) return cur;
 
-    const votesForTarget = cur.round.hurryVotes[targetId] ?? {};
+    cur.round.hurryVotes ??= {};
+    const alreadyVotedThisRound = Object.values(cur.round.hurryVotes).some(votes =>
+      votes && typeof votes === "object" && !!votes[me.id]
+    );
+    if (alreadyVotedThisRound) return cur;
+
+    const storedVotes = cur.round.hurryVotes[targetId];
+    const votesForTarget = storedVotes && typeof storedVotes === "object" &&
+      !Array.isArray(storedVotes) ? storedVotes : {};
     if (votesForTarget[me.id]) return cur;
-
     votesForTarget[me.id] = true;
     cur.round.hurryVotes[targetId] = votesForTarget;
 
-    const count = Object.keys(votesForTarget).length;
-    const required = Math.ceil((cur.round.activePlayerIds?.length ?? 0) / 2);
+    const count = Object.keys(votesForTarget)
+      .filter(id => eligibleIds.includes(id) && votesForTarget[id]).length;
+    const required = Math.floor(eligibleIds.length / 2) + 1;
     if (count >= required) {
+      cur.round.hurryDeadlines ??= {};
       if (!cur.round.hurryDeadlines[targetId]) {
-        cur.round.hurryDeadlines[targetId] = Date.now() + 60000;
+        cur.round.hurryDeadlines[targetId] = synchronizedNow() + HURRY_DURATION_MS;
       }
     }
-
     return cur;
   }).catch(err => {
-    console.error("Failed to vote hurry up", err);
+    console.error("Failed to invoke the Avery Clause", err);
   });
 }
 
 async function submitPartialAnswers(targetId) {
-  if (!game?.round || !game.round.questions) return;
-  if (me.id !== targetId) return;
-  if (game.round.submittedPlayerIds?.includes(me.id)) return;
+  if (!game?.round || !game.round.questions || me.id !== targetId) return;
 
+  const roundId = game.round.id ?? getRoundKey(game.round);
+  const validPlayerIds = new Set((game.players ?? []).map(player => player.id));
   const partial = [];
   for (const q of game.round.questions) {
     const draft = draftAnswersByQid.get(q.id);
     const text = draft?.text?.trim();
     const aboutId = draft?.aboutId;
-    if (!text || !aboutId) continue;
+    if (!text || !aboutId || !validPlayerIds.has(aboutId)) continue;
     partial.push({
       id: randId(),
       authorId: me.id,
@@ -1313,69 +1885,103 @@ async function submitPartialAnswers(targetId) {
     });
   }
 
-  await runTransaction(gameRef, (cur) => {
-    if (!cur?.round) return cur;
+  const result = await runTransaction(gameRef, cur => {
+    if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
     if (cur.phase !== "answering") return cur;
 
     cur.round.submissions ??= [];
     cur.round.submittedPlayerIds ??= [];
     cur.round.hurryVotes ??= {};
     cur.round.hurryDeadlines ??= {};
-
+    cur.round.hurryExpirationResults ??= {};
     if (cur.round.submittedPlayerIds.includes(targetId)) return cur;
+    cur.round.leftPlayerIds ??= [];
+    cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
+    const activeIds = cur.round.activePlayerIds.filter(id =>
+      (cur.players ?? []).some(player => player.id === id) &&
+      !cur.round.leftPlayerIds.includes(id)
+    );
+    if (!activeIds.includes(targetId)) return cur;
+    const submittedIds = new Set(cur.round.submittedPlayerIds);
+    const unansweredIds = activeIds.filter(id => !submittedIds.has(id));
+    if (unansweredIds.length !== 1 || unansweredIds[0] !== targetId) return cur;
+    const deadline = cur.round.hurryDeadlines[targetId];
+    if (!deadline || synchronizedNow() < deadline) return cur;
+    if (cur.round.hurryExpirationResults[targetId]?.roundId === roundId) return cur;
 
-    if (partial.length > 0) {
-      cur.round.submissions.push(...partial);
-    }
+    cur.round.submissions.push(...partial);
     cur.round.submittedPlayerIds.push(targetId);
-
-    if (cur.round.hurryVotes[targetId]) {
-      delete cur.round.hurryVotes[targetId];
-    }
-    if (cur.round.hurryDeadlines[targetId]) {
-      delete cur.round.hurryDeadlines[targetId];
-    }
+    const roast = selectExpirationRoast(cur);
+    cur.round.hurryExpirationResults[targetId] = {
+      roundId,
+      roastId: roast.id,
+      answersSubmitted: true
+    };
 
     return cur;
-  }).catch(err => {
-    console.error("Failed to auto-submit partial answers", err);
   });
+
+  const updatedRound = result.snapshot.val()?.round;
+  if (updatedRound?.hurryExpirationResults?.[targetId]?.roundId === roundId &&
+      updatedRound.submittedPlayerIds?.includes(targetId)) {
+    clearDraftAnswers();
+  }
 }
 
 function scheduleHurryTimeouts() {
-  hurryTimeouts.forEach(timeout => clearTimeout(timeout));
-  hurryTimeouts.clear();
-
-  if (game?.phase !== "answering" || !game?.round) return;
-  const deadlines = game.round.hurryDeadlines ?? {};
-
-  Object.entries(deadlines).forEach(([targetId, deadline]) => {
-    if (game.round.submittedPlayerIds?.includes(targetId)) return;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      if (me.id === targetId) {
-        submitPartialAnswers(targetId);
-      }
-      return;
-    }
-    if (me.id !== targetId) return;
-
-    const timeout = setTimeout(() => {
-      submitPartialAnswers(targetId);
-    }, remaining);
-    hurryTimeouts.set(targetId, timeout);
-  });
-
   watchHurryCountdown();
+}
+
+async function finalizeExpiredHurryAsHost(targetId, roundId) {
+  if (!isHost() || !gameRef || me.id === targetId) return;
+
+  await runTransaction(gameRef, cur => {
+    if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
+    if (cur.phase !== "answering" || cur.hostId !== me.id) return cur;
+
+    cur.round.submittedPlayerIds ??= [];
+    cur.round.leftPlayerIds ??= [];
+    cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
+    cur.round.hurryDeadlines ??= {};
+    cur.round.hurryExpirationResults ??= {};
+    if (cur.round.submittedPlayerIds.includes(targetId)) return cur;
+
+    const players = new Set((cur.players ?? []).map(player => player.id));
+    const activeIds = cur.round.activePlayerIds.filter(id =>
+      players.has(id) && !cur.round.leftPlayerIds.includes(id)
+    );
+    const submittedIds = new Set(cur.round.submittedPlayerIds);
+    const unansweredIds = activeIds.filter(id => !submittedIds.has(id));
+    if (unansweredIds.length !== 1 || unansweredIds[0] !== targetId) return cur;
+    if (!activeIds.includes(me.id) || !submittedIds.has(me.id)) return cur;
+
+    const deadline = cur.round.hurryDeadlines[targetId];
+    if (!deadline || synchronizedNow() < deadline + HURRY_GRACE_PERIOD_MS) return cur;
+    if (cur.round.hurryExpirationResults[targetId]?.roundId === roundId) return cur;
+
+    // The host cannot access the target's local drafts, so keep submissions untouched.
+    cur.round.submittedPlayerIds.push(targetId);
+    const roast = selectExpirationRoast(cur);
+    cur.round.hurryExpirationResults[targetId] = {
+      roundId,
+      roastId: roast.id,
+      answersSubmitted: false
+    };
+    return cur;
+  });
 }
 
 function renderWaiting() {
   if (!game?.round) return;
 
-  const submitted = game.round.submittedPlayerIds?.length ?? 0;
-  const total = game.players.length;
-  const waitingFor = game.players.filter(p => !game.round.submittedPlayerIds?.includes(p.id));
-  const showHurry = game.phase === "answering" && hasSubmitted();
+  const activeIds = activeRoundPlayerIds();
+  const submittedIds = new Set(game.round.submittedPlayerIds ?? []);
+  const submitted = activeIds.filter(id => submittedIds.has(id)).length;
+  const total = activeIds.length;
+  const targetId = hurryTargetId();
+  const eligibleVoters = targetId ? eligibleHurryVoters(targetId) : [];
+  const showHurry = game.phase === "answering" && !!targetId &&
+    eligibleVoters.includes(me.id);
 
   $("submittedCount").textContent = submitted;
   $("totalCount").textContent = total;
@@ -1389,37 +1995,32 @@ function renderWaiting() {
   hurryList.innerHTML = "";
 
   if (showHurry) {
-    if (waitingFor.length === 0) {
-      hurryList.innerHTML = `<p class="hint">Everyone has submitted.</p>`;
-    } else {
-      waitingFor.forEach((player) => {
-        const votes = getHurryVoteCount(player.id);
-        const required = requiredHurryVotes();
-        const deadline = game.round.hurryDeadlines?.[player.id];
-        const remaining = deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null;
-        const alreadyVoted = !!game.round.hurryVotes?.[player.id]?.[me.id];
+    const votes = getHurryVoteCount(targetId);
+    const required = requiredHurryVotes(targetId);
+    const deadline = game.round.hurryDeadlines?.[targetId];
+    const alreadyVoted = hasVotedHurryThisRound(me.id);
+    const block = document.createElement("div");
+    block.className = "answerBlock averyVoteCard";
+    block.innerHTML = `
+      <h3>Someone's Pulling an Avery...</h3>
+      <p class="hint">Everyone else has finished. We're starting to wonder if they're writing a dissertation.</p>
+      <div class="hint">Votes: ${votes} / ${required}</div>
+      ${deadline
+        ? `<p class="averyCountdownLine">Countdown: <strong data-hurry-countdown>${formatHurryCountdown(deadline)}</strong></p>`
+        : `<p class="hint">Waiting for a majority vote...</p>`}
+      ${deadline
+        ? `<p class="hint hidden" data-hurry-grace>Reconnection grace: <strong data-hurry-grace-countdown>0:15</strong></p>`
+        : ""}
+      <div class="row averyVoteActions">
+        ${deadline ? "" : `<button class="primary" ${alreadyVoted ? "disabled" : ""}>
+          ${alreadyVoted ? "✓ Vote Cast" : "Invoke the Avery Clause"}
+        </button>`}
+      </div>
+    `;
 
-        const block = document.createElement("div");
-        block.className = "answerBlock";
-
-        block.innerHTML = `
-          <div><strong>${escapeHtml(player.name)}</strong></div>
-          <div class="hint">Hurry Up Votes: ${votes} / ${required}</div>
-          ${deadline ? `<div class="hint">Countdown: ${remaining}s</div>` : ""}
-          <div class="row" style="margin-top: 10px;">
-            <button class="ghost" data-target="${player.id}" ${alreadyVoted ? "disabled" : ""}>
-              ${alreadyVoted ? "Voted" : "Vote Hurry Up"}
-            </button>
-          </div>
-        `;
-
-        const btn = block.querySelector("button");
-        if (btn) {
-          btn.addEventListener("click", () => voteHurry(player.id));
-        }
-        hurryList.appendChild(block);
-      });
-    }
+    const btn = block.querySelector("button");
+    if (btn) btn.addEventListener("click", () => voteHurry(targetId));
+    hurryList.appendChild(block);
   }
 }
 
@@ -1529,6 +2130,39 @@ function renderGameOver() {
   }
 }
 
+function renderExpirationOverlay() {
+  const overlay = $("expirationOverlay");
+  const round = game?.round;
+  const result = round?.hurryExpirationResults?.[me.id];
+  if (!overlay || !round || result?.roundId !== (round.id ?? getRoundKey(round))) {
+    safeHide("expirationOverlay");
+    return;
+  }
+
+  const roast = AVERY_EXPIRATION_ROASTS.find(item => item.id === result.roastId);
+  if (!roast) {
+    safeHide("expirationOverlay");
+    return;
+  }
+
+  const resultKey = `${result.roundId}:${me.id}:${result.roastId}`;
+  if (dismissedExpirationResultKey === resultKey) {
+    safeHide("expirationOverlay");
+    return;
+  }
+
+  $("expirationCountdown").textContent = "0:00";
+  $("expirationRoast").textContent = roast.text;
+  if (result.answersSubmitted === false) {
+    clearDraftAnswers();
+    $("questionGrid").innerHTML = "";
+  }
+  $("expirationConfirmation").textContent = result.answersSubmitted === false
+    ? "Any unsaved answers have been discarded."
+    : "Your completed answers have been automatically submitted.";
+  safeShow("expirationOverlay");
+}
+
 function render() {
   if (!game) return;
 
@@ -1537,12 +2171,14 @@ function render() {
   }
 
   renderLobby();
+  renderInvitationPanel();
   renderAnswering();
   renderWaiting();
   renderReveal();
   renderScore();
+  renderExpirationOverlay();
 
-  // Start or refresh any Hurry Up countdown timers for this client.
+  // Keep the shared Avery Clause countdown synchronized on this client.
   scheduleHurryTimeouts();
 
   // Only render the gameover UI when the game is actually over AND a winner is set.
@@ -1562,6 +2198,16 @@ function render() {
 // ---------- Buttons ----------
 $("btnCreateRoom").addEventListener("click", createRoomAsHost);
 $("btnJoinRoom").addEventListener("click", joinRoomAsPlayer);
+$("btnGenerateInvitationRoast").addEventListener("click", generateAnotherInvitationRoast);
+$("btnSendInvitation").addEventListener("click", sendInvitation);
+$("btnCopyInvitation").addEventListener("click", async () => {
+  const message = getInvitationMessage();
+  if (!message) {
+    alert("The invitation is not ready yet. Please try again.");
+    return;
+  }
+  await copyInvitationText(message);
+});
 
 // Attach leave listeners to all Leave Game buttons
 document.querySelectorAll(".leaveBtn").forEach(btn => {
@@ -1571,6 +2217,13 @@ document.querySelectorAll(".leaveBtn").forEach(btn => {
 $("btnStartRound").addEventListener("click", hostStartRound);
 $("btnBackToLobby").addEventListener("click", () => setPhase("lobby"));
 $("btnSubmitAnswers").addEventListener("click", submitMyAnswers);
+$("btnContinueAfterExpiration").addEventListener("click", () => {
+  const result = game?.round?.hurryExpirationResults?.[me.id];
+  if (result) {
+    dismissedExpirationResultKey = `${result.roundId}:${me.id}:${result.roastId}`;
+  }
+  safeHide("expirationOverlay");
+});
 
 $("btnBeginReveal").addEventListener("click", hostBeginReveal);
 $("btnNextReveal").addEventListener("click", hostNextReveal);
@@ -1620,8 +2273,16 @@ function boot() {
   // Attempt automatic reconnect if we have a persisted room
   setTopStatus();
 
+  const invitationRoom = getInvitationRoomFromUrl();
+  if (invitationRoom) $("roomInput").value = invitationRoom;
+
   const savedRoom = localStorage.getItem(ME_ROOM_KEY);
   if (savedRoom) {
+    if (invitationRoom && invitationRoom !== savedRoom.toUpperCase()) {
+      pendingInvitationRoom = invitationRoom;
+      invitationSwitchHandled = false;
+    }
+
     // verify room exists then join silently
     get(ref(db, `rooms/${savedRoom}/game`)).then(snap => {
       const data = snap.val();
@@ -1629,6 +2290,7 @@ function boot() {
         // room no longer exists
         localStorage.removeItem(ME_ROOM_KEY);
         localStorage.removeItem(ME_NAME_KEY);
+        pendingInvitationRoom = null;
         showScreen("room");
         return;
       }
