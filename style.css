@@ -221,6 +221,59 @@ textarea { min-height: 90px; resize: vertical; }
   display: grid;
   gap: 14px;
 }
+.submissionProgress {
+  height: 8px;
+  margin: 8px 0 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 179, 71, 0.65);
+  border-radius: 999px;
+  background: #14141a;
+}
+.submissionProgressFill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ff7a18, #ffb347);
+  transition: width 0.25s ease;
+}
+.submissionStatusPanel h3 {
+  margin-top: 0;
+}
+.submissionStatusList {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.submissionStatusRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #14141a;
+}
+.submissionPlayerName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.submissionStatus {
+  flex: 0 0 auto;
+  font-weight: 700;
+  text-align: right;
+}
+.submissionComplete {
+  color: #81d88b;
+}
+.submissionPending {
+  color: #ffca68;
+}
+.timeExpired {
+  color: #ff9a72;
+}
 .reactionControls {
   margin-top: 12px;
   padding-top: 10px;
@@ -732,5 +785,13 @@ textarea { min-height: 90px; resize: vertical; }
   .reactionButton {
     min-width: 40px;
     min-height: 40px;
+  }
+
+  .submissionStatusRow {
+    align-items: flex-start;
+  }
+
+  .submissionStatus {
+    max-width: 55%;
   }
 }

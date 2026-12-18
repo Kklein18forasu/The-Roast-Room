@@ -143,7 +143,6 @@
       </div>
 
       <div id="questionGrid" class="questionGrid"></div>
-      <div id="questionReactionAnimationArea" class="reactionAnimationArea" aria-hidden="true"></div>
     </section>
 
 
@@ -157,6 +156,15 @@
       </div>
       <p>Waiting for others…</p>
       <p><strong>Submitted:</strong> <span id="submittedCount">0</span>/<span id="totalCount">0</span></p>
+      <div class="submissionProgress" role="progressbar" aria-label="Player submission progress"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="submissionProgressFill" class="submissionProgressFill"></div>
+      </div>
+
+      <div class="panel submissionStatusPanel">
+        <h3>Who's Holding Us Up?</h3>
+        <ul id="playerSubmissionStatus" class="submissionStatusList"></ul>
+      </div>
 
       <div class="panel hidden" id="hurryUpPanel">
         <h3>The Avery Clause</h3>

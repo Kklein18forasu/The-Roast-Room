@@ -203,16 +203,14 @@ function reactionCaptionText(captionId) {
   return Number.isInteger(index) ? REACTION_CAPTIONS[index] ?? REACTION_CAPTIONS[0] : REACTION_CAPTIONS[0];
 }
 
-function assignQuestionReactionCaptions(gameState, round) {
+function assignRevealReactionCaptions(gameState, round, aboutId) {
   round.questionReactionCaptionIds ??= {};
   for (const question of round.questions ?? []) {
     if (!round.questionReactionCaptionIds[question.id]) {
       round.questionReactionCaptionIds[question.id] = nextReactionCaptionId(gameState);
     }
   }
-}
 
-function assignRevealReactionCaptions(gameState, round, aboutId) {
   round.answerReactionCaptionIds ??= {};
   const questionIds = new Set(
     (round.submissions ?? [])
@@ -247,10 +245,15 @@ function isReactionTargetVisible(state, event, playerId) {
       event?.roundId !== currentRoundId(state)) return false;
 
   if (event.targetType === "question") {
-    return state.phase === "answering" &&
-      !(round.submittedPlayerIds ?? []).includes(playerId) &&
+    if (state.phase !== "reveal") return false;
+    const currentAboutId = round.revealQueue?.[round.revealIndex ?? 0];
+    return !!currentAboutId &&
+      event.revealGroupId === currentAboutId &&
       (round.questions ?? []).some(question => question.id === event.questionId) &&
-      event.revealGroupId === `question-${event.questionId}`;
+      (round.submissions ?? []).some(submission =>
+        submission.aboutId === currentAboutId &&
+        submission.questionId === event.questionId
+      );
   }
 
   if (event.targetType !== "answer" || state.phase !== "reveal") return false;
@@ -266,11 +269,6 @@ function isReactionTargetVisible(state, event, playerId) {
 function reactionContextKey(state) {
   if (!state?.round) return "";
   const roundId = currentRoundId(state);
-  if (state.phase === "answering") {
-    if (!isActiveReactionPlayer(state, me.id) ||
-        (state.round.submittedPlayerIds ?? []).includes(me.id)) return "";
-    return `${state.gameId ?? me.room}:${roundId}:questions`;
-  }
   if (state.phase === "reveal") {
     if (!isActiveReactionPlayer(state, me.id)) return "";
     const aboutId = state.round.revealQueue?.[state.round.revealIndex ?? 0] ?? "";
@@ -282,7 +280,7 @@ function reactionContextKey(state) {
 function getRoundKey(r) {
   if (!r) return null;
 
-  const ids = (r.questions ?? []).map(q => q.id).join("|");
+  const ids = (Array.isArray(r.questions) ? r.questions : []).map(q => q?.id ?? "").join("|");
   const qpp = r.qPerPlayer ?? 0;
 
   return `${r.id ?? "legacy"}:${qpp}:${ids}`;
@@ -310,10 +308,13 @@ function getInvitationMessage(roomCode = me.room) {
   return `🔥 You're Invited to The Roast Room!\n\n${selected.text}\n\nRoom Code: ${roomCode}\n\nJoin here:\n${url}\n\nBring your sense of humor. You're going to need it.`;
 }
 
-function activeRoundPlayerIds(round = game?.round) {
-  const activeIds = round?.activePlayerIds ?? game?.players?.map(player => player.id) ?? [];
-  const leftIds = new Set(round?.leftPlayerIds ?? []);
-  const playerIds = new Set((game?.players ?? []).map(player => player.id));
+function activeRoundPlayerIds(round = game?.round, state = game) {
+  const players = Array.isArray(state?.players) ? state.players : [];
+  const activeIds = Array.isArray(round?.activePlayerIds)
+    ? round.activePlayerIds
+    : players.map(player => player.id);
+  const leftIds = new Set(Array.isArray(round?.leftPlayerIds) ? round.leftPlayerIds : []);
+  const playerIds = new Set(players.map(player => player.id));
   return activeIds.filter(id => playerIds.has(id) && !leftIds.has(id));
 }
 
@@ -532,6 +533,8 @@ const reactionBubbleTimers = new WeakMap();
 let answeringUiRoundKey = null;
 let draftAnswersByQid = new Map();
 let draftStorageKey = null;
+let beginRevealPending = false;
+let nextRevealPending = false;
 let showFinalScorecard = false;
 let dismissedExpirationResultKey = null;
 let pendingInvitationRoom = null;
@@ -612,8 +615,10 @@ async function ensureHostInvitationState() {
 function currentRevealPlayerId() {
   const r = game?.round;
   if (!r) return null;
-  const idx = r.revealIndex ?? 0;
-  return r.revealQueue?.[idx] ?? null;
+  const queue = Array.isArray(r.revealQueue) ? r.revealQueue : [];
+  const idx = Number.isInteger(r.revealIndex) ? r.revealIndex : 0;
+  if (idx < 0 || idx >= queue.length) return null;
+  return queue[idx] ?? null;
 }
 
 function pickQuestions(qPerPlayer) {
@@ -663,7 +668,6 @@ function loadDraftAnswers(round) {
     draftAnswersByQid = new Map();
   }
 }
-updateAnswerEditingState();
 
 function clearDraftAnswers() {
   if (draftStorageKey) localStorage.removeItem(draftStorageKey);
@@ -680,7 +684,7 @@ function markReactionEventSeen(eventId) {
 
 function clearReactionBubbles() {
   reactionBubbleSequence = 0;
-  for (const id of ["questionReactionAnimationArea", "revealReactionAnimationArea"]) {
+  for (const id of ["revealReactionAnimationArea"]) {
     const area = $(id);
     if (!area) continue;
     for (const bubble of area.querySelectorAll(".reactionBubble")) {
@@ -692,9 +696,7 @@ function clearReactionBubbles() {
 
 function showReactionBubble(reactionId, eventId) {
   const reaction = LIVE_REACTIONS.find(item => item.id === reactionId);
-  const area = game?.phase === "reveal"
-    ? $("revealReactionAnimationArea")
-    : $("questionReactionAnimationArea");
+  const area = game?.phase === "reveal" ? $("revealReactionAnimationArea") : null;
   if (!reaction || !area) return null;
 
   while (area.children.length >= MAX_VISIBLE_REACTION_BUBBLES) {
@@ -1324,8 +1326,6 @@ async function hostStartRound() {
     hurryExpirationResults: {},
     leftPlayerIds: [],
   };
-  assignQuestionReactionCaptions(game, game.round);
-
   console.log("Round created:", game.round);
 
   game.phase = "answering";
@@ -1335,57 +1335,245 @@ async function hostStartRound() {
 }
 
 async function hostBeginReveal() {
-  if (!isHost()) return;
-  if (!game?.round) return;
-
-  const activeIds = activeRoundPlayerIds(game.round);
-  const submittedIds = new Set(game.round.submittedPlayerIds ?? []);
-  const submitted = activeIds.filter(id => submittedIds.has(id)).length;
-  const total = activeIds.length;
-
-  if (submitted < total) {
-    return alert(`Not everyone has submitted yet (${submitted}/${total}).`);
+  if (beginRevealPending) return;
+  if (!isHost() || !gameRef || !game?.round) {
+    alert("The round is not ready to reveal. Please refresh and try again.");
+    return;
   }
 
-  game.phase = "reveal";
-  game.round.revealIndex = 0;
-  assignRevealReactionCaptions(game, game.round, game.round.revealQueue?.[0]);
+  const expectedGameId = game.gameId;
+  const expectedRoundId = currentRoundId(game);
+  const expectedRoom = me.room;
+  const expectedRef = gameRef;
+  let refusalReason = "The game changed before the reveal could begin. Please try again.";
+  beginRevealPending = true;
+  $("btnBeginReveal").disabled = true;
 
-  await writeGame();
+  try {
+    const result = await runTransaction(expectedRef, current => {
+      if (!current) {
+        refusalReason = "The room is no longer available.";
+        return;
+      }
+      if (current.hostId !== me.id) {
+        refusalReason = "Only the host can begin the reveal.";
+        return;
+      }
+      if (current.gameId !== expectedGameId ||
+          currentRoundId(current) !== expectedRoundId) {
+        refusalReason = "The round changed before the reveal could begin. Please refresh and try again.";
+        return;
+      }
+      if (current.phase === "reveal") return current;
+      if (current.phase !== "answering") {
+        refusalReason = "The game is no longer waiting for submissions.";
+        return;
+      }
+
+      const round = current.round;
+      if (!Array.isArray(round.questions) || round.questions.length === 0) {
+        refusalReason = "This round has no valid questions to reveal. Please return to the lobby and start a new round.";
+        return;
+      }
+      const activeIds = activeRoundPlayerIds(round, current);
+      if (activeIds.length === 0) {
+        refusalReason = "There are no active players in this round.";
+        return;
+      }
+
+      const submittedIds = new Set(
+        Array.isArray(round.submittedPlayerIds) ? round.submittedPlayerIds : []
+      );
+      const submitted = activeIds.filter(id => submittedIds.has(id)).length;
+      if (submitted < activeIds.length) {
+        refusalReason = `Not everyone has finished yet (${submitted}/${activeIds.length}).`;
+        return;
+      }
+
+      const playerIds = new Set(
+        (Array.isArray(current.players) ? current.players : []).map(player => player.id)
+      );
+      const activePlayerIds = new Set(activeIds);
+      const revealQueue = [];
+      for (const playerId of Array.isArray(round.revealQueue) ? round.revealQueue : []) {
+        if (playerIds.has(playerId) && activePlayerIds.has(playerId) &&
+            !revealQueue.includes(playerId)) {
+          revealQueue.push(playerId);
+        }
+      }
+      for (const playerId of activeIds) {
+        if (!revealQueue.includes(playerId)) revealQueue.push(playerId);
+      }
+      if (revealQueue.length === 0) {
+        refusalReason = "No players are available to reveal. Please return to the lobby and start a new round.";
+        return;
+      }
+
+      round.revealQueue = revealQueue;
+      round.revealIndex = 0;
+      if (!Array.isArray(round.submissions)) round.submissions = [];
+      if (!round.locks || typeof round.locks !== "object" || Array.isArray(round.locks)) {
+        round.locks = {};
+      }
+      try {
+        assignRevealReactionCaptions(current, round, revealQueue[0]);
+      } catch (err) {
+        console.error("Could not initialize optional reveal reaction captions", err);
+      }
+      current.phase = "reveal";
+      return current;
+    });
+
+    if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+    const updatedGame = result.snapshot.val();
+    const transitioned = updatedGame?.phase === "reveal" &&
+      updatedGame.gameId === expectedGameId &&
+      currentRoundId(updatedGame) === expectedRoundId;
+    if (!transitioned) {
+      game = updatedGame ?? game;
+      console.warn("Begin Reveal was not committed", {
+        room: me.room,
+        gameId: expectedGameId,
+        roundId: expectedRoundId,
+        phase: updatedGame?.phase,
+        reason: refusalReason
+      });
+      alert(refusalReason);
+      return;
+    }
+
+    game = updatedGame;
+    showScreen("reveal");
+    render();
+  } catch (err) {
+    if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+    console.error("Failed to begin reveal", {
+      room: me.room,
+      gameId: expectedGameId,
+      roundId: expectedRoundId,
+      phase: game?.phase
+    }, err);
+    alert("The reveal could not be started because the room update failed. Your answers are safe; check your connection and try again.");
+  } finally {
+    if (gameRef === expectedRef && me.room === expectedRoom) {
+      beginRevealPending = false;
+      if (game?.phase === "answering") renderWaiting();
+    }
+  }
 }
 
 async function hostNextReveal() {
-  if (!isHost()) return;
+  if (nextRevealPending || !isHost() || !gameRef || game?.phase !== "reveal" || !game.round) return;
 
-  const r = game.round;
+  const expectedGameId = game.gameId;
+  const expectedRoundId = currentRoundId(game);
+  const expectedRoom = me.room;
+  const expectedRef = gameRef;
+  const expectedIndex = game.round.revealIndex ?? 0;
   const aboutId = currentRevealPlayerId();
-  if (!aboutId) return;
+  if (!aboutId) {
+    console.error("Cannot advance reveal with an invalid reveal index", {
+      room: me.room,
+      gameId: expectedGameId,
+      roundId: expectedRoundId,
+      revealIndex: expectedIndex,
+      revealQueueLength: Array.isArray(game.round.revealQueue)
+        ? game.round.revealQueue.length
+        : null
+    });
+    alert("The reveal state is incomplete. Please refresh and try again.");
+    return;
+  }
 
-  // Determine if there are any submissions for this page
-  const pageSubs = (r.submissions ?? []).filter(s => s.aboutId === aboutId);
+  let refusalReason = "The reveal changed before it could advance. Please try again.";
+  nextRevealPending = true;
+  $("btnNextReveal").disabled = true;
+  try {
+    const result = await runTransaction(expectedRef, current => {
+      if (!current || current.hostId !== me.id ||
+          current.gameId !== expectedGameId ||
+          currentRoundId(current) !== expectedRoundId) {
+        refusalReason = "The game or round changed before the reveal could advance.";
+        return;
+      }
+      if (current.phase !== "reveal") {
+        refusalReason = "The game is no longer in the reveal phase.";
+        return;
+      }
 
-  // 🔒 If there are answers, require page to be locked before advancing
-  if (pageSubs.length > 0) {
-    const isLocked = r.locks?.[aboutId]?.resolved;
-    if (!isLocked) {
-      return alert("Waiting for the page owner to lock in first.");
+      const round = current.round;
+      const queue = Array.isArray(round.revealQueue) ? round.revealQueue : [];
+      const index = Number.isInteger(round.revealIndex) ? round.revealIndex : 0;
+      if (index > expectedIndex) return current;
+      if (index !== expectedIndex || queue[index] !== aboutId) {
+        refusalReason = "The reveal page changed. Please refresh and try again.";
+        return;
+      }
+
+      const pageSubs = (Array.isArray(round.submissions) ? round.submissions : [])
+        .filter(submission => submission.aboutId === aboutId);
+      const pageOwnerActive = activeRoundPlayerIds(round, current).includes(aboutId);
+      if (pageSubs.length > 0 &&
+          !round.locks?.[aboutId]?.resolved &&
+          pageOwnerActive) {
+        refusalReason = "Waiting for the page owner to lock in first.";
+        return;
+      }
+
+      const nextIndex = index + 1;
+      round.revealIndex = nextIndex;
+      if (nextIndex >= queue.length) {
+        current.phase = current.winnerId ? "gameover" : "score";
+      } else {
+        try {
+          assignRevealReactionCaptions(current, round, queue[nextIndex]);
+        } catch (err) {
+          console.error("Could not initialize optional reveal reaction captions", err);
+        }
+      }
+      return current;
+    });
+
+    if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+    const updatedGame = result.snapshot.val();
+    const progressed = updatedGame?.gameId === expectedGameId &&
+      currentRoundId(updatedGame) === expectedRoundId &&
+      (updatedGame.phase === "score" ||
+        updatedGame.phase === "gameover" ||
+        (updatedGame.phase === "reveal" &&
+          (updatedGame.round?.revealIndex ?? 0) > expectedIndex));
+    if (!progressed) {
+      game = updatedGame ?? game;
+      console.warn("Reveal advance was not committed", {
+        room: me.room,
+        gameId: expectedGameId,
+        roundId: expectedRoundId,
+        revealIndex: updatedGame?.round?.revealIndex,
+        phase: updatedGame?.phase,
+        reason: refusalReason
+      });
+      alert(refusalReason);
+      return;
+    }
+
+    game = updatedGame;
+    showScreen(game.phase === "gameover" ? "gameover" : game.phase);
+    render();
+  } catch (err) {
+    if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+    console.error("Failed to advance reveal", {
+      room: me.room,
+      gameId: expectedGameId,
+      roundId: expectedRoundId,
+      revealIndex: expectedIndex
+    }, err);
+    alert("The reveal could not advance because the room update failed. Please check your connection and try again.");
+  } finally {
+    if (gameRef === expectedRef && me.room === expectedRoom) {
+      nextRevealPending = false;
+      if (game?.phase === "reveal") renderReveal();
     }
   }
-  // if pageSubs.length === 0, we allow skipping without a lock
-
-  r.revealIndex = Math.min(
-    (r.revealIndex ?? 0) + 1,
-    r.revealQueue.length
-  );
-
-  if (r.revealIndex >= r.revealQueue.length) {
-    game.phase = game.winnerId ? "gameover" : "score";
-  } else {
-    game.phase = "reveal";
-    assignRevealReactionCaptions(game, r, currentRevealPlayerId());
-  }
-
-  await writeGame();
 }
 
 async function setPhase(phase) {
@@ -1453,26 +1641,36 @@ async function joinRoomAsPlayer() {
 
   removeInvitationRoomParam();
   setTopStatus();
-  showScreen("lobby");
 }
 
 async function leaveRoom() {
-  if (gameRef && game?.phase === "answering" && game.round) {
+  beginRevealPending = false;
+  nextRevealPending = false;
+  if (gameRef && game?.round) {
+    const gameId = game.gameId;
     const roundId = game.round.id ?? getRoundKey(game.round);
     try {
       await runTransaction(gameRef, cur => {
+        if (cur?.gameId !== gameId) return cur;
         if (!cur?.round || (cur.round.id ?? getRoundKey(cur.round)) !== roundId) return cur;
-        cur.round.activePlayerIds ??= cur.players?.map(player => player.id) ?? [];
-        cur.round.leftPlayerIds ??= [];
+        const players = Array.isArray(cur.players) ? cur.players : [];
+        cur.round.activePlayerIds = Array.isArray(cur.round.activePlayerIds)
+          ? cur.round.activePlayerIds
+          : players.map(player => player.id);
+        cur.round.leftPlayerIds = Array.isArray(cur.round.leftPlayerIds)
+          ? cur.round.leftPlayerIds
+          : [];
         if (!cur.round.leftPlayerIds.includes(me.id)) cur.round.leftPlayerIds.push(me.id);
         cur.round.activePlayerIds = cur.round.activePlayerIds.filter(id => id !== me.id);
+
+        if (cur.phase !== "answering") return cur;
 
         cur.round.hurryVotes ??= {};
         cur.round.hurryDeadlines ??= {};
         delete cur.round.hurryDeadlines[me.id];
 
         const activeIds = cur.round.activePlayerIds.filter(id =>
-          (cur.players ?? []).some(player => player.id === id) &&
+          players.some(player => player.id === id) &&
           !cur.round.leftPlayerIds.includes(id)
         );
         const submittedIds = new Set(cur.round.submittedPlayerIds ?? []);
@@ -1491,6 +1689,20 @@ async function leaveRoom() {
       });
     } catch (err) {
       console.error("Failed to record player leaving the round", err);
+      alert("Could not update the room before leaving. Please try again.");
+      return false;
+    }
+  } else if (gameRef && game?.phase === "lobby" && me.role === "player") {
+    try {
+      await runTransaction(gameRef, cur => {
+        if (!cur || cur.phase !== "lobby" || cur.hostId === me.id) return cur;
+        cur.players = (Array.isArray(cur.players) ? cur.players : [])
+          .filter(player => player.id !== me.id);
+        if (cur.scores) delete cur.scores[me.id];
+        return cur;
+      });
+    } catch (err) {
+      console.error("Failed to remove player from the lobby", err);
       alert("Could not update the room before leaving. Please try again.");
       return false;
     }
@@ -1628,6 +1840,10 @@ async function ownerSelectAnswer(submissionId) {
   // 🔒 Guard: only the reveal player (aboutId) may select answers, and only if
   // the page isn't already locked. Hosts and other players are blocked.
   const aboutId = currentRevealPlayerId();
+  const expectedGameId = game?.gameId;
+  const expectedRoundId = currentRoundId(game);
+  const expectedRoom = me.room;
+  const expectedRef = gameRef;
   const isLocked = !!game?.round?.locks?.[aboutId]?.resolved;
 
   const revealPlayer = game.players.find(p => p.id === aboutId);
@@ -1638,8 +1854,8 @@ async function ownerSelectAnswer(submissionId) {
   }
 
   // Get current shared selections
-  const currentFav = game?.round?.favoriteAnswerId;
-  const currentCre = game?.round?.creativeAnswerId;
+  const currentFav = game?.round?.favoriteAnswerId ?? null;
+  const currentCre = game?.round?.creativeAnswerId ?? null;
 
   console.log(`ownerSelectAnswer: submissionId=${submissionId}, currentFav=${currentFav}, currentCre=${currentCre}`);
 
@@ -1663,19 +1879,42 @@ async function ownerSelectAnswer(submissionId) {
   }
 
   // Update shared state
+  let updatedGame;
   try {
-    await runTransaction(gameRef, cur => {
+    const result = await runTransaction(expectedRef, cur => {
       if (!cur?.round) return cur;
       const r = cur.round;
-        // guard again — only the reveal player may update selections
-      if (me.id !== aboutId) return cur;
+      const currentAboutId = r.revealQueue?.[r.revealIndex ?? 0];
+      if (cur.gameId !== expectedGameId ||
+          currentRoundId(cur) !== expectedRoundId ||
+          cur.phase !== "reveal" ||
+          currentAboutId !== aboutId ||
+          me.id !== aboutId ||
+          !activeRoundPlayerIds(r, cur).includes(aboutId)) return cur;
       if (r.locks?.[aboutId]?.resolved) return cur;
+      if (!(r.submissions ?? []).some(
+        submission => submission.id === submissionId && submission.aboutId === aboutId
+      )) return cur;
       r.favoriteAnswerId = newFav;
       r.creativeAnswerId = newCre;
       return cur;
     });
+    updatedGame = result.snapshot.val();
   } catch (err) {
-    console.error("failed to save selections", err);
+    console.error("Failed to save reveal selections", err);
+    alert("Your selection could not be saved. Please check your connection and try again.");
+    return;
+  }
+
+  if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+  const updatedRound = updatedGame?.round;
+  if (updatedGame?.gameId !== expectedGameId ||
+      currentRoundId(updatedGame) !== expectedRoundId ||
+      updatedGame.phase !== "reveal" ||
+      updatedRound?.favoriteAnswerId !== newFav ||
+      updatedRound?.creativeAnswerId !== newCre) {
+    game = updatedGame ?? game;
+    render();
     return;
   }
 
@@ -1723,6 +1962,10 @@ async function ownerLockIn() {
   // 🔥 FIX: Only the reveal player should update scores to prevent duplicate scoring
   const aboutId = currentRevealPlayerId();
   if (me.id !== aboutId) return;
+  const expectedGameId = game.gameId;
+  const expectedRoundId = currentRoundId(game);
+  const expectedRoom = me.room;
+  const expectedRef = gameRef;
 
   const favoriteSubmissionId = favPickId;
   const creativeSubmissionId = crePickId;
@@ -1745,74 +1988,95 @@ async function ownerLockIn() {
   let creAuthorId = null;
 
   console.log("ownerLockIn: Starting transaction");
-  await runTransaction(gameRef, (cur) => {
-    if (!cur?.round) return cur;
+  let result;
+  try {
+    result = await runTransaction(expectedRef, (cur) => {
+      if (!cur?.round) return cur;
 
-    const r = cur.round;
-    r.locks ??= {};
-    cur.scores ??= {};
+      const r = cur.round;
+      r.locks ??= {};
+      cur.scores ??= {};
 
-    // already locked
-    if (r.locks[aboutId]?.resolved) return cur;
+      if (cur.gameId !== expectedGameId ||
+          currentRoundId(cur) !== expectedRoundId ||
+          cur.phase !== "reveal" ||
+          r.revealQueue?.[r.revealIndex ?? 0] !== aboutId ||
+          !activeRoundPlayerIds(r, cur).includes(aboutId)) return cur;
 
-    // guard: only the reveal player may lock in
-    if (me.id !== aboutId) return cur;
+      if (r.locks[aboutId]?.resolved) return cur;
+      if (me.id !== aboutId) return cur;
 
-    const fav = (r.submissions ?? []).find(s => s.id === favoriteSubmissionId);
-    // look up creative only if an ID was provided
-    const creative = creativeSubmissionId
-      ? (r.submissions ?? []).find(s => s.id === creativeSubmissionId)
-      : null;
+      const fav = (r.submissions ?? []).find(s => s.id === favoriteSubmissionId);
+      const creative = creativeSubmissionId
+        ? (r.submissions ?? []).find(s => s.id === creativeSubmissionId)
+        : null;
+      const subsInside = (r.submissions ?? []).filter(s => s.aboutId === aboutId);
+      const answerCountInside = subsInside.length;
+      if (!fav || fav.aboutId !== aboutId ||
+          (answerCountInside > 1 && (!creative || creative.aboutId !== aboutId))) return cur;
 
-    // If there's not a favorite, abort; creative is optional when only one answer
-    const subsInside = (r.submissions ?? []).filter(s => s.aboutId === aboutId);
-    const answerCountInside = subsInside.length;
-    if (!fav || (answerCountInside > 1 && !creative)) return cur;
-
-    // Favorite gets +1 roast meter
-    const favPlayer = cur.players.find(p => p.id === fav.authorId);
-    if (favPlayer) {
-      // Do NOT award points if the author answered about themselves
-      if (fav.authorId !== aboutId) {
+      const favPlayer = cur.players.find(p => p.id === fav.authorId);
+      if (favPlayer && fav.authorId !== aboutId) {
         favPlayer.roastMeter = (favPlayer.roastMeter ?? 0) + 1;
         favAuthorId = fav.authorId;
 
-        if (favPlayer.roastMeter >= 10) {
-          if (!cur.winnerId) {
-            cur.winnerId = favPlayer.id;
-          }
+        if (favPlayer.roastMeter >= 10 && !cur.winnerId) {
+          cur.winnerId = favPlayer.id;
         }
       }
-    }
 
-    // Creative gets +1 roast meter (only if we actually have one)
-    if (creative) {
-      const crePlayer = cur.players.find(p => p.id === creative.authorId);
-      if (crePlayer) {
-        // Do NOT award points if the author answered about themselves
-        if (creative.authorId !== aboutId) {
+      if (creative) {
+        const crePlayer = cur.players.find(p => p.id === creative.authorId);
+        if (crePlayer && creative.authorId !== aboutId) {
           crePlayer.roastMeter = (crePlayer.roastMeter ?? 0) + 1;
           creAuthorId = creative.authorId;
 
-          if (crePlayer.roastMeter >= 10) {
-            if (!cur.winnerId) {
-              cur.winnerId = crePlayer.id;
-            }
+          if (crePlayer.roastMeter >= 10 && !cur.winnerId) {
+            cur.winnerId = crePlayer.id;
           }
         }
       }
-    }
 
-    r.locks[aboutId] = {
-      favoriteSubmissionId,
-      creativeSubmissionId,
-      resolved: true
-    };
+      r.locks[aboutId] = {
+        favoriteSubmissionId,
+        creativeSubmissionId,
+        resolved: true
+      };
 
-    return cur;
-  });
+      return cur;
+    });
+  } catch (err) {
+    if (gameRef !== expectedRef || me.room !== expectedRoom) return;
+    console.error("Failed to lock in reveal selections", {
+      room: me.room,
+      gameId: expectedGameId,
+      roundId: expectedRoundId,
+      aboutId
+    }, err);
+    alert("The selections could not be locked in. Please check your connection and try again.");
+    return;
+  }
+
+  if (gameRef !== expectedRef || me.room !== expectedRoom) return;
 
   console.log("ownerLockIn: Transaction completed");
+  const updatedGame = result.snapshot.val();
+  const lock = updatedGame?.round?.locks?.[aboutId];
+  if (!lock?.resolved ||
+      lock.favoriteSubmissionId !== favoriteSubmissionId ||
+      (lock.creativeSubmissionId ?? null) !== (creativeSubmissionId ?? null)) {
+    game = updatedGame ?? game;
+    console.warn("Reveal selections were not locked", {
+      room: me.room,
+      gameId: expectedGameId,
+      roundId: expectedRoundId,
+      aboutId
+    });
+    alert("The reveal state changed before your selections were saved. Please review the page and try again.");
+    render();
+    return;
+  }
+  game = updatedGame;
 
   // ✅ After transaction, increment roast meters and check for winner
   if (favAuthorId) {
@@ -1866,7 +2130,9 @@ function renderReveal() {
     const locked = r.locks?.[aboutId]?.resolved;
     // enable for host if either page is locked or there are no submissions
     const noSubs = (r.submissions ?? []).filter(s => s.aboutId === aboutId).length === 0;
-    $("btnNextReveal").disabled = !(locked || noSubs);
+    const pageOwnerActive = activeRoundPlayerIds(r).includes(aboutId);
+    $("btnNextReveal").disabled =
+      nextRevealPending || !(locked || noSubs || !pageOwnerActive);
   }
 
   const aboutPlayer = game.players.find(p => p.id === aboutId);
@@ -1901,7 +2167,7 @@ function renderReveal() {
 
     // enable next button for host (skip lock requirement)
     if (isHost()) {
-      $("btnNextReveal").disabled = false;
+      $("btnNextReveal").disabled = nextRevealPending;
     }
 
     // nothing else to render
@@ -1929,6 +2195,22 @@ function renderReveal() {
     title.textContent = `${q?.color ?? "Prompt"} — ${q?.text ?? ""}`;
 
     groupDiv.appendChild(title);
+
+    const questionReactionTarget = {
+      targetType: "question",
+      questionId,
+      revealGroupId: aboutId
+    };
+    if (isReactionTargetVisible(game, {
+      ...questionReactionTarget,
+      gameId: game.gameId ?? me.room,
+      roundId: currentRoundId(game)
+    }, me.id)) {
+      groupDiv.appendChild(createReactionControls({
+        ...questionReactionTarget,
+        captionId: r.questionReactionCaptionIds?.[questionId]
+      }));
+    }
 
     answers.forEach(s => {
 
@@ -2178,12 +2460,18 @@ function renderAnswering() {
     div.setAttribute("data-qblock", "true");
     div.setAttribute("data-questionid", q.id);
 
+    const questionColor = typeof q.color === "string" &&
+      q.color.trim() &&
+      !["undefined", "null"].includes(q.color.trim().toLowerCase())
+      ? `<span class="badge">${escapeHtml(q.color.trim())}</span>`
+      : "";
+    const questionText = typeof q.text === "string" ? q.text : "";
     div.innerHTML = `
       <div class="qMeta">
         <strong>Prompt ${i + 1}</strong>
-        <span class="badge">${escapeHtml(q.color)}</span>
+        ${questionColor}
       </div>
-      <p>${escapeHtml(q.text)}</p>
+      <p>${escapeHtml(questionText)}</p>
 
       <label class="field">
         <span>Answer about</span>
@@ -2231,22 +2519,6 @@ function renderAnswering() {
       draftAnswersByQid.set(q.id, cur);
       persistDraftAnswers();
     });
-
-    const reactionTarget = {
-      targetType: "question",
-      questionId: q.id,
-      revealGroupId: `question-${q.id}`
-    };
-    if (isReactionTargetVisible(game, {
-      ...reactionTarget,
-      gameId: game.gameId ?? me.room,
-      roundId: currentRoundId(game)
-    }, me.id)) {
-      div.appendChild(createReactionControls({
-        ...reactionTarget,
-        captionId: r.questionReactionCaptionIds?.[q.id]
-      }));
-    }
 
     grid.appendChild(div);
   });
@@ -2530,8 +2802,43 @@ function renderWaiting() {
   $("submittedCount").textContent = submitted;
   $("totalCount").textContent = total;
 
+  const progressPercent = total > 0 ? Math.round((submitted / total) * 100) : 0;
+  const progress = document.querySelector(".submissionProgress");
+  progress.setAttribute("aria-valuenow", String(progressPercent));
+  $("submissionProgressFill").style.width = `${progressPercent}%`;
+
+  const playersById = new Map((game.players ?? []).map(player => [player.id, player]));
+  const statusList = $("playerSubmissionStatus");
+  statusList.innerHTML = "";
+  activeIds.forEach(playerId => {
+    const player = playersById.get(playerId);
+    if (!player) return;
+
+    const expiration = game.round.hurryExpirationResults?.[playerId];
+    const expiredWithoutSubmission =
+      expiration?.roundId === (game.round.id ?? getRoundKey(game.round)) &&
+      expiration.answersSubmitted !== true;
+    const status = expiredWithoutSubmission
+      ? { text: "Time Expired", className: "timeExpired" }
+      : submittedIds.has(playerId)
+        ? { text: "✓ Submitted", className: "submissionComplete" }
+        : { text: "✍️ Still Writing...", className: "submissionPending" };
+
+    const item = document.createElement("li");
+    item.className = "submissionStatusRow";
+    const name = document.createElement("span");
+    name.className = "submissionPlayerName";
+    name.textContent = player.name || "Player";
+    const label = document.createElement("span");
+    label.className = `submissionStatus ${status.className}`;
+    label.textContent = status.text;
+    item.append(name, label);
+    statusList.appendChild(item);
+  });
+
   $("hostControlsWait").classList.toggle("hidden", !isHost());
-  $("btnBeginReveal").disabled = !(isHost() && submitted >= total);
+  $("btnBeginReveal").disabled =
+    beginRevealPending || total === 0 || !(isHost() && submitted >= total);
 
   $("hurryUpPanel").classList.toggle("hidden", !showHurry);
 
@@ -2784,6 +3091,11 @@ $("btnPlayAgain").addEventListener("click", async () => {
   await runTransaction(gameRef, (cur) => {
     if (!cur) return cur;
 
+    const departedIds = new Set(
+      Array.isArray(cur.round?.leftPlayerIds) ? cur.round.leftPlayerIds : []
+    );
+    cur.players = (Array.isArray(cur.players) ? cur.players : [])
+      .filter(player => player.id === cur.hostId || !departedIds.has(player.id));
     cur.phase = "lobby";
     cur.gameId = nextGameId;
     cur.winnerId = null;
@@ -2797,7 +3109,7 @@ $("btnPlayAgain").addEventListener("click", async () => {
       p.roastMeter = 0;
     });
 
-    cur.scores = {};
+    cur.scores = Object.fromEntries(cur.players.map(player => [player.id, 0]));
 
     return cur;
   });
