@@ -54,7 +54,6 @@ const REACTION_CAPTIONS = [
 const REACTION_COOLDOWN_MS = 1000;
 const REACTION_EVENT_TTL_MS = 12000;
 const MAX_REACTION_EVENTS = 40;
-const MAX_VISIBLE_REACTION_BUBBLES = 6;
 const AVERY_EXPIRATION_ROASTS = [
   { id: "avery-01", text: "Turns out two minutes wasn't enough for your creative genius." },
   { id: "avery-02", text: "We gave you two extra minutes. Apparently, we should've given you a business week." },
@@ -204,13 +203,6 @@ function reactionCaptionText(captionId) {
 }
 
 function assignRevealReactionCaptions(gameState, round, aboutId) {
-  round.questionReactionCaptionIds ??= {};
-  for (const question of round.questions ?? []) {
-    if (!round.questionReactionCaptionIds[question.id]) {
-      round.questionReactionCaptionIds[question.id] = nextReactionCaptionId(gameState);
-    }
-  }
-
   round.answerReactionCaptionIds ??= {};
   const questionIds = new Set(
     (round.submissions ?? [])
@@ -229,6 +221,25 @@ function currentRoundId(state = game) {
   return state?.round?.id ?? getRoundKey(state?.round);
 }
 
+function reactionStatsKey(event) {
+  return [
+    event.gameId,
+    event.roundId,
+    event.revealGroupId,
+    event.questionId,
+    event.answerId
+  ].map(value => encodeURIComponent(String(value ?? ""))).join("~");
+}
+
+function reactionStatsMatchTarget(stats, target) {
+  return !!stats &&
+    (!stats.gameId || stats.gameId === target.gameId) &&
+    (!stats.roundId || stats.roundId === target.roundId) &&
+    (!stats.revealGroupId || stats.revealGroupId === target.revealGroupId) &&
+    (!stats.questionId || stats.questionId === target.questionId) &&
+    (!stats.answerId || stats.answerId === target.answerId);
+}
+
 function isActiveReactionPlayer(state, playerId) {
   const round = state?.round;
   const playerExists = (state?.players ?? []).some(player => player.id === playerId);
@@ -243,19 +254,6 @@ function isReactionTargetVisible(state, event, playerId) {
   if (!round || !isActiveReactionPlayer(state, playerId) ||
       event?.gameId !== gameId ||
       event?.roundId !== currentRoundId(state)) return false;
-
-  if (event.targetType === "question") {
-    if (state.phase !== "reveal") return false;
-    const currentAboutId = round.revealQueue?.[round.revealIndex ?? 0];
-    return !!currentAboutId &&
-      event.revealGroupId === currentAboutId &&
-      (round.questions ?? []).some(question => question.id === event.questionId) &&
-      (round.submissions ?? []).some(submission =>
-        submission.aboutId === currentAboutId &&
-        submission.questionId === event.questionId
-      );
-  }
-
   if (event.targetType !== "answer" || state.phase !== "reveal") return false;
   const currentAboutId = round.revealQueue?.[round.revealIndex ?? 0];
   if (!currentAboutId || event.revealGroupId !== currentAboutId) return false;
@@ -527,6 +525,7 @@ let localReactionCooldownUntil = 0;
 let reactionEventsInitialized = false;
 let reactionEventContext = "";
 let reactionBubbleSequence = 0;
+let openReactionControls = null;
 const seenReactionEventIds = new Set();
 const reactionBubbleTimers = new WeakMap();
 
@@ -684,31 +683,25 @@ function markReactionEventSeen(eventId) {
 
 function clearReactionBubbles() {
   reactionBubbleSequence = 0;
-  for (const id of ["revealReactionAnimationArea"]) {
-    const area = $(id);
-    if (!area) continue;
-    for (const bubble of area.querySelectorAll(".reactionBubble")) {
-      clearTimeout(reactionBubbleTimers.get(bubble));
-      bubble.remove();
-    }
+  const list = $("revealList");
+  if (!list) return;
+  for (const bubble of list.querySelectorAll(".reactionBubble")) {
+    clearTimeout(reactionBubbleTimers.get(bubble));
+    bubble.remove();
   }
 }
 
-function showReactionBubble(reactionId, eventId) {
+function showReactionBubble(reactionId, eventId, answerId) {
   const reaction = LIVE_REACTIONS.find(item => item.id === reactionId);
-  const area = game?.phase === "reveal" ? $("revealReactionAnimationArea") : null;
-  if (!reaction || !area) return null;
-
-  while (area.children.length >= MAX_VISIBLE_REACTION_BUBBLES) {
-    const oldestBubble = area.firstElementChild;
-    if (!oldestBubble) break;
-    clearTimeout(reactionBubbleTimers.get(oldestBubble));
-    oldestBubble.remove();
-  }
+  const list = game?.phase === "reveal" ? $("revealList") : null;
+  const answerBlock = list && [...list.querySelectorAll(".answerBlock")]
+    .find(block => block.dataset.submissionId === answerId);
+  if (!reaction || !answerBlock) return null;
 
   const bubble = document.createElement("div");
   bubble.className = "reactionBubble";
   bubble.dataset.eventId = eventId;
+  bubble.dataset.answerId = answerId;
   const emoji = document.createElement("span");
   emoji.className = "reactionBubbleEmoji";
   emoji.textContent = reaction.emoji;
@@ -716,30 +709,80 @@ function showReactionBubble(reactionId, eventId) {
   label.textContent = reaction.label;
   bubble.append(emoji, label);
 
-  const bubbleSlot = reactionBubbleSequence++ % MAX_VISIBLE_REACTION_BUBBLES;
-  const offsetSlot = bubbleSlot % 3;
-  const maxBubbleWidth = Math.min(460, window.innerWidth - 64);
-  const availableOffset = Math.max(0, (area.clientWidth - maxBubbleWidth) / 2 - 8);
-  const offset = (offsetSlot - 1) * Math.min(150, availableOffset);
+  const bubbleSlot = reactionBubbleSequence++;
+  const offset = (bubbleSlot % 3 - 1) * 22;
+  const lane = Math.floor((bubbleSlot % 6) / 3) * 18;
   bubble.style.setProperty("--reaction-offset", `${offset}px`);
-  bubble.style.bottom = `${Math.floor(bubbleSlot / 3) * 22}px`;
-  bubble.style.animationDelay = `${offsetSlot * 80}ms`;
-  area.appendChild(bubble);
+  bubble.style.setProperty("--reaction-lane", `${lane}px`);
+  bubble.style.animationDelay = `${bubbleSlot % 4 * 35}ms`;
+  answerBlock.appendChild(bubble);
 
   const removeBubble = () => {
     clearTimeout(reactionBubbleTimers.get(bubble));
     bubble.remove();
   };
   bubble.addEventListener("animationend", removeBubble, { once: true });
-  reactionBubbleTimers.set(bubble, setTimeout(removeBubble, 2800));
+  reactionBubbleTimers.set(bubble, setTimeout(removeBubble, 2700));
   return bubble;
+}
+
+function closeReactionMenu(restoreFocus = false) {
+  if (!openReactionControls) return;
+  const trigger = openReactionControls.querySelector(".reactionTrigger");
+  const menu = openReactionControls.querySelector(".reactionMenu");
+  if (menu) menu.hidden = true;
+  trigger?.setAttribute("aria-expanded", "false");
+  openReactionControls.closest(".answerBlock")?.classList.remove("reactionMenuOpen");
+  openReactionControls = null;
+  if (restoreFocus) trigger?.focus();
+}
+
+function openReactionMenu(controls) {
+  if (openReactionControls === controls) {
+    closeReactionMenu();
+    return;
+  }
+  closeReactionMenu();
+  const menu = controls.querySelector(".reactionMenu");
+  const trigger = controls.querySelector(".reactionTrigger");
+  if (!menu || !trigger) return;
+  menu.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  openReactionControls = controls;
+  controls.closest(".answerBlock")?.classList.add("reactionMenuOpen");
+  positionOpenReactionMenu();
+}
+
+function positionOpenReactionMenu() {
+  if (!openReactionControls) return;
+  const trigger = openReactionControls.querySelector(".reactionTrigger");
+  const menu = openReactionControls.querySelector(".reactionMenu");
+  if (!trigger || !menu || menu.hidden) return;
+
+  const triggerRect = trigger.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const controlsRect = openReactionControls.getBoundingClientRect();
+  const topAbove = triggerRect.top - menuRect.height - 8;
+  const desiredTop = topAbove >= 8
+    ? topAbove
+    : triggerRect.bottom + 8;
+  const top = Math.max(8, Math.min(
+    desiredTop,
+    window.innerHeight - menuRect.height - 8
+  ));
+  const maxLeft = window.innerWidth - menuRect.width - 8;
+  const left = Math.max(8, Math.min(triggerRect.right - menuRect.width, maxLeft));
+  menu.style.left = `${left - controlsRect.left}px`;
+  menu.style.right = "auto";
+  menu.style.top = `${top - controlsRect.top}px`;
+  menu.style.bottom = "auto";
 }
 
 function updateReactionButtons() {
   const databaseCooldownUntil = Number(game?.reactionCooldowns?.[me.id]) || 0;
   const cooldownUntil = Math.max(localReactionCooldownUntil, databaseCooldownUntil);
   const coolingDown = synchronizedNow() < cooldownUntil;
-  document.querySelectorAll(".reactionButton").forEach(button => {
+  document.querySelectorAll(".reactionOption").forEach(button => {
     button.disabled = coolingDown;
   });
 
@@ -755,31 +798,96 @@ function updateReactionButtons() {
 function createReactionControls(target) {
   const controls = document.createElement("div");
   controls.className = "reactionControls";
+  controls.dataset.answerId = target.answerId;
   controls.addEventListener("pointerdown", event => event.stopPropagation());
 
   const caption = document.createElement("p");
   caption.className = "reactionCaption";
   caption.textContent = reactionCaptionText(target.captionId);
-  controls.appendChild(caption);
 
-  const buttons = document.createElement("div");
-  buttons.className = "reactionButtons";
+  const menu = document.createElement("div");
+  menu.className = "reactionMenu";
+  menu.hidden = true;
+  menu.setAttribute("role", "group");
+  menu.setAttribute("aria-label", "Choose a reaction");
+  menu.appendChild(caption);
+
+  const options = document.createElement("div");
+  options.className = "reactionOptions";
   for (const reaction of LIVE_REACTIONS) {
     const button = document.createElement("button");
-    button.className = "reactionButton";
+    button.className = "reactionOption";
     button.type = "button";
     button.textContent = reaction.emoji;
-    button.setAttribute("aria-label", reaction.label);
-    button.title = reaction.label;
+    button.setAttribute("aria-label", `${reaction.emoji} ${reaction.label}`);
     button.addEventListener("click", event => {
       event.preventDefault();
       event.stopPropagation();
+      closeReactionMenu(true);
       void sendLiveReaction(target, reaction.id);
     });
-    buttons.appendChild(button);
+    options.appendChild(button);
   }
-  controls.appendChild(buttons);
+
+  menu.appendChild(options);
+  const trigger = document.createElement("button");
+  trigger.className = "reactionTrigger";
+  trigger.type = "button";
+  trigger.setAttribute("aria-haspopup", "true");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.innerHTML = `
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="10" cy="10" r="7"></circle>
+      <path d="M7.5 12.5c1.4 1.5 3.6 1.5 5 0M7.5 8.5h.01M12.5 8.5h.01M19 14v7M15.5 17.5h7"></path>
+    </svg>
+    <span>React</span>
+  `;
+  trigger.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    openReactionMenu(controls);
+  });
+  controls.append(menu, trigger);
   return controls;
+}
+
+function createReactionSummary(submission, aboutId) {
+  const gameId = game.gameId ?? me.room;
+  const roundId = currentRoundId(game);
+  const statsKey = reactionStatsKey({
+    gameId,
+    roundId,
+    revealGroupId: aboutId,
+    questionId: submission.questionId,
+    answerId: submission.id
+  });
+  const legacyStats = game.reactionStats?.answers?.[submission.id];
+  const stats = game.reactionStats?.answers?.[statsKey] ??
+    (reactionStatsMatchTarget(legacyStats, {
+      gameId,
+      roundId,
+      revealGroupId: aboutId,
+      questionId: submission.questionId,
+      answerId: submission.id
+    }) ? legacyStats : null);
+  const summary = document.createElement("div");
+  summary.className = "reactionSummary";
+
+  for (const reaction of LIVE_REACTIONS) {
+    const count = Math.max(0, Number(stats?.counts?.[reaction.id]) || 0);
+    if (count === 0) continue;
+    const indicator = document.createElement("span");
+    indicator.className = "reactionIndicator";
+    indicator.textContent = count >= 2 ? `${reaction.emoji} ${count}` : reaction.emoji;
+    summary.appendChild(indicator);
+  }
+
+  if (summary.childElementCount > 0) {
+    summary.setAttribute("aria-label", "Answer reactions");
+  } else {
+    summary.setAttribute("aria-hidden", "true");
+  }
+  return summary;
 }
 
 function pruneTransientReactionData(state, now) {
@@ -840,23 +948,25 @@ function processIncomingReactionEvents(state) {
         timestamp - now > 5000 ||
         !LIVE_REACTIONS.some(reaction => reaction.id === event?.reactionId) ||
         !isReactionTargetVisible(state, event, me.id)) continue;
-    showReactionBubble(event.reactionId, eventId);
+    showReactionBubble(event.reactionId, eventId, event.answerId);
   }
 }
 
 function updateReactionStatistics(state, event, playerId, now) {
-  state.reactionStats ??= { questions: {}, answers: {} };
-  state.reactionStats.questions ??= {};
-  state.reactionStats.answers ??= {};
-  const isAnswer = event.targetType === "answer";
-  const statsKey = isAnswer
-    ? event.answerId
-    : `${event.roundId}-${event.questionId}`;
-  const bucket = isAnswer
-    ? state.reactionStats.answers
-    : state.reactionStats.questions;
+  const submission = (state.round?.submissions ?? [])
+    .find(answer => answer.id === event.answerId);
+  if (!submission || submission.authorId === playerId) return;
 
+  state.reactionStats ??= { answers: {} };
+  state.reactionStats.answers ??= {};
+  const bucket = state.reactionStats.answers;
+  const statsKey = reactionStatsKey(event);
   let stats = bucket[statsKey];
+  if (!stats && reactionStatsMatchTarget(bucket[event.answerId], event)) {
+    stats = bucket[event.answerId];
+    bucket[statsKey] = stats;
+    delete bucket[event.answerId];
+  }
   if (!stats || typeof stats !== "object" || Array.isArray(stats)) {
     stats = {
       gameId: event.gameId,
@@ -870,18 +980,7 @@ function updateReactionStatistics(state, event, playerId, now) {
     bucket[statsKey] = stats;
   }
 
-  if (isAnswer) {
-    const submission = (state.round?.submissions ?? [])
-      .find(answer => answer.id === event.answerId);
-    if (!submission) return;
-    stats.answerId = submission.id;
-    stats.anonymousAnswerText = submission.text;
-    stats.answerAuthorId = submission.authorId;
-    if (submission.authorId === playerId) return;
-  } else {
-    stats.questionId = event.questionId;
-  }
-
+  stats.answerId = submission.id;
   stats.counts ??= {};
   stats.uniqueReactorsByType ??= {};
   stats.uniqueReactingPlayers ??= {};
@@ -925,8 +1024,6 @@ async function sendLiveReaction(target, reactionId) {
   if (!isReactionTargetVisible(game, event, me.id)) return;
 
   localReactionCooldownUntil = now + REACTION_COOLDOWN_MS;
-  markReactionEventSeen(eventId);
-  const localBubble = showReactionBubble(reactionId, eventId);
   updateReactionButtons();
 
   try {
@@ -956,18 +1053,15 @@ async function sendLiveReaction(target, reactionId) {
 
     if (!result.snapshot.val()?.liveReactions?.[eventId]) {
       localReactionCooldownUntil = Number(result.snapshot.val()?.reactionCooldowns?.[me.id]) || 0;
-      if (localBubble) {
-        clearTimeout(reactionBubbleTimers.get(localBubble));
-        localBubble.remove();
-      }
       updateReactionButtons();
       return;
     }
-  } catch (err) {
-    if (localBubble) {
-      clearTimeout(reactionBubbleTimers.get(localBubble));
-      localBubble.remove();
+    if (!seenReactionEventIds.has(eventId) &&
+        isReactionTargetVisible(game, event, me.id)) {
+      markReactionEventSeen(eventId);
+      showReactionBubble(reactionId, eventId, event.answerId);
     }
+  } catch (err) {
     console.error("Failed to send live reaction", err);
   }
 }
@@ -1004,7 +1098,6 @@ function openRoom(roomCode) {
     }
 
     game = data;
-    processIncomingReactionEvents(game);
     // Set role based on persisted ID
     me.role = game.hostId === me.id ? "host" : "player";
     setTopStatus();
@@ -1037,6 +1130,7 @@ function openRoom(roomCode) {
 
     // 🔥 THEN render
     render();
+    processIncomingReactionEvents(game);
     handlePendingInvitationRoomSwitch();
   });
 
@@ -2139,6 +2233,28 @@ function renderReveal() {
   $("revealName").textContent = aboutPlayer?.name ?? "—";
 
   const list = $("revealList");
+  const activeElement = document.activeElement;
+  const activeReactionControls = list.contains(activeElement)
+    ? activeElement.closest(".reactionControls")
+    : null;
+  const activeAnswerId = activeReactionControls?.dataset.answerId ?? null;
+  const activeOptionIndex = activeReactionControls && activeElement.classList.contains("reactionOption")
+    ? [...activeReactionControls.querySelectorAll(".reactionOption")].indexOf(activeElement)
+    : -1;
+  const openAnswerId = game.phase === "reveal"
+    ? openReactionControls?.dataset.answerId ?? null
+    : null;
+  closeReactionMenu();
+  const activeBubbles = new Map();
+  for (const bubble of list.querySelectorAll(".reactionBubble")) {
+    const answerId = bubble.dataset.answerId;
+    if (!activeBubbles.has(answerId)) activeBubbles.set(answerId, []);
+    const animation = bubble.getAnimations()[0];
+    const currentTime = animation?.currentTime;
+    animation?.pause();
+    activeBubbles.get(answerId).push({ bubble, currentTime });
+    bubble.remove();
+  }
   list.innerHTML = "";
 
    // Only answers ABOUT this player
@@ -2196,22 +2312,6 @@ function renderReveal() {
 
     groupDiv.appendChild(title);
 
-    const questionReactionTarget = {
-      targetType: "question",
-      questionId,
-      revealGroupId: aboutId
-    };
-    if (isReactionTargetVisible(game, {
-      ...questionReactionTarget,
-      gameId: game.gameId ?? me.room,
-      roundId: currentRoundId(game)
-    }, me.id)) {
-      groupDiv.appendChild(createReactionControls({
-        ...questionReactionTarget,
-        captionId: r.questionReactionCaptionIds?.[questionId]
-      }));
-    }
-
     answers.forEach(s => {
 
       const block = document.createElement("div");
@@ -2220,7 +2320,7 @@ function renderReveal() {
       block.dataset.submissionId = s.id;
 
       block.innerHTML = `
-  <div>${escapeHtml(s.text)}</div>
+  <div class="answerText">${escapeHtml(s.text)}</div>
 `;
 
       if (canPick) {
@@ -2245,10 +2345,23 @@ function renderReveal() {
         gameId: game.gameId ?? me.room,
         roundId: currentRoundId(game)
       }, me.id)) {
-        block.appendChild(createReactionControls({
-          ...reactionTarget,
-          captionId: r.answerReactionCaptionIds?.[`${aboutId}-${questionId}`]
-        }));
+        const footer = document.createElement("div");
+        footer.className = "answerReactionFooter";
+        footer.append(
+          createReactionSummary(s, aboutId),
+          createReactionControls({
+            ...reactionTarget,
+            captionId: r.answerReactionCaptionIds?.[`${aboutId}-${questionId}`]
+          })
+        );
+        block.appendChild(footer);
+      }
+
+      for (const { bubble, currentTime } of activeBubbles.get(s.id) ?? []) {
+        block.appendChild(bubble);
+        const animation = bubble.getAnimations()[0];
+        if (animation && Number.isFinite(currentTime)) animation.currentTime = currentTime;
+        animation?.play();
       }
 
       groupDiv.appendChild(block);
@@ -2258,6 +2371,21 @@ function renderReveal() {
     list.appendChild(groupDiv);
 
   });
+  if (openAnswerId) {
+    const openBlock = [...list.querySelectorAll(".answerBlock")]
+      .find(block => block.dataset.submissionId === openAnswerId);
+    const controls = openBlock?.querySelector(".reactionControls");
+    if (controls) openReactionMenu(controls);
+  }
+  if (activeAnswerId) {
+    const activeBlock = [...list.querySelectorAll(".answerBlock")]
+      .find(block => block.dataset.submissionId === activeAnswerId);
+    const controls = activeBlock?.querySelector(".reactionControls");
+    const focusedControl = openAnswerId && activeOptionIndex >= 0
+      ? controls?.querySelectorAll(".reactionOption")[activeOptionIndex]
+      : controls?.querySelector(".reactionTrigger");
+    focusedControl?.focus({ preventScroll: true });
+  }
 
   // highlight the shared winning answer if one has been recorded
   const winId = r.winningAnswerId;
@@ -3048,6 +3176,20 @@ function render() {
   updateReactionButtons();
 }
 // ---------- Buttons ----------
+document.addEventListener("pointerdown", event => {
+  if (openReactionControls && !openReactionControls.contains(event.target)) {
+    closeReactionMenu();
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !openReactionControls) return;
+  const trigger = openReactionControls.querySelector(".reactionTrigger");
+  closeReactionMenu();
+  trigger?.focus();
+});
+document.addEventListener("scroll", positionOpenReactionMenu, true);
+window.addEventListener("resize", positionOpenReactionMenu);
+
 $("btnCreateRoom").addEventListener("click", createRoomAsHost);
 $("btnJoinRoom").addEventListener("click", joinRoomAsPlayer);
 $("btnGenerateInvitationRoast").addEventListener("click", generateAnotherInvitationRoast);

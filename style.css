@@ -274,62 +274,89 @@ textarea { min-height: 90px; resize: vertical; }
 .timeExpired {
   color: #ff9a72;
 }
-.reactionControls {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 179, 71, 0.35);
-}
-.reactionCaption {
-  margin: 0 0 7px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
-}
-.reactionButtons {
+.answerReactionFooter {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
 }
-.reactionButton {
-  min-width: 42px;
-  min-height: 42px;
-  padding: 5px 8px;
-  border: 1px solid rgba(255, 179, 71, 0.65);
+.reactionSummary {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  color: #ffe3a3;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.reactionIndicator {
+  white-space: nowrap;
+}
+.reactionControls {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+}
+.reactionTrigger {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid rgba(214, 166, 74, 0.75);
   border-radius: 999px;
   background: #211514;
-  color: var(--text);
-  font-size: 21px;
+  color: #ffe3a3;
+  font-size: 12px;
   line-height: 1;
 }
-.reactionButton:hover:not(:disabled) {
+.reactionTrigger:hover {
   background: #39221a;
-  box-shadow: 0 0 10px rgba(255, 179, 71, 0.25);
+  box-shadow: 0 0 10px rgba(255, 179, 71, 0.2);
 }
-.reactionButton:disabled {
-  cursor: wait;
-  opacity: 0.55;
+.reactionTrigger svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
 }
-.reactionButton:focus-visible {
+.reactionTrigger:focus-visible,
+.reactionOption:focus-visible {
   outline: 2px solid #ffe3a3;
   outline-offset: 2px;
 }
-.reactionAnimationArea {
-  position: relative;
-  height: 92px;
-  margin: 4px 0 8px;
-  overflow: hidden;
-  pointer-events: none;
+.reactionMenu {
+  position: absolute;
+  z-index: 20;
+  width: min(292px, calc(100vw - 32px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 9px;
+  border: 1px solid #d6a64a;
+  border-radius: 12px;
+  background: #211514;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 .reactionBubble {
   position: absolute;
-  bottom: 0;
+  top: 42%;
   left: 50%;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 9px;
   width: max-content;
-  max-width: min(460px, calc(100vw - 64px));
+  max-width: min(460px, calc(100vw - 32px));
   padding: 9px 16px;
   border: 1px solid #d6a64a;
   border-radius: 999px;
@@ -348,31 +375,61 @@ textarea { min-height: 90px; resize: vertical; }
   flex: 0 0 auto;
   font-size: 23px;
 }
+.reactionCaption {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+}
+.reactionOptions {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(30px, 1fr));
+  gap: 4px;
+}
+.reactionOption {
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px;
+  border: 1px solid rgba(255, 179, 71, 0.45);
+  border-radius: 8px;
+  background: #2b1b17;
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+}
+.reactionOption:hover:not(:disabled) {
+  background: #473025;
+}
+.reactionOption:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
 
 @keyframes reactionFloat {
   0% {
     opacity: 0;
-    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(12px) scale(0.7);
+    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(calc(10px + var(--reaction-lane, 0px))) scale(0.7);
   }
   12% {
     opacity: 1;
-    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(0) scale(1.05);
+    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(var(--reaction-lane, 0px)) scale(1.05);
   }
   24% {
-    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(-4px) scale(1);
+    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(calc(-4px + var(--reaction-lane, 0px))) scale(1);
   }
   78% {
     opacity: 1;
   }
   100% {
     opacity: 0;
-    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(-68px) scale(0.98);
+    transform: translateX(calc(-50% + var(--reaction-offset, 0px))) translateY(calc(-62px + var(--reaction-lane, 0px))) scale(0.98);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .reactionBubble {
-    animation-duration: 1.2s;
+    animation-duration: 2.5s;
   }
 
   @keyframes reactionFloat {
@@ -395,7 +452,7 @@ textarea { min-height: 90px; resize: vertical; }
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 14px;
+  padding: 14px 14px 54px;
   font-size: 15px;
   line-height: 1.4;
   color: var(--text);
@@ -407,6 +464,9 @@ textarea { min-height: 90px; resize: vertical; }
 
   box-shadow:
     0 6px 14px rgba(0,0,0,.15);
+}
+.answerBlock.reactionMenuOpen {
+  z-index: 15;
 }
 
 /* Selection highlights */
@@ -778,13 +838,8 @@ textarea { min-height: 90px; resize: vertical; }
     flex: 1 1 100%;
   }
 
-  .reactionButtons {
-    gap: 5px;
-  }
-
-  .reactionButton {
-    min-width: 40px;
-    min-height: 40px;
+  .reactionOptions {
+    grid-template-columns: repeat(4, minmax(32px, 1fr));
   }
 
   .submissionStatusRow {
